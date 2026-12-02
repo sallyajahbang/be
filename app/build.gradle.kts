@@ -26,6 +26,14 @@ android {
             version = "3.22.1"
         }
     }
+    defaultConfig {
+        externalNativeBuild {
+            cmake {
+                // libnode.so butuh libc++_shared.so; STL ini membuat AGP memaketkannya ke APK
+                arguments += listOf("-DANDROID_STL=c++_shared")
+            }
+        }
+    }
 
     packaging { jniLibs { useLegacyPackaging = true } }
 

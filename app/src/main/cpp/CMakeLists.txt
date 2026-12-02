@@ -7,4 +7,4 @@ set_target_properties(node PROPERTIES
     IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libnode.so)
 
 add_library(waclient_bridge SHARED native-lib.cpp)
-target_link_libraries(waclient_bridge node log)
+target_link_libraries(waclient_bridge node log c++_shared)
