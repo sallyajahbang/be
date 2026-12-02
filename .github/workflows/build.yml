@@ -20,6 +20,7 @@ jobs:
         run: |
           npm install
           npx esbuild index.js --bundle --platform=node --format=cjs \
+            --external:bun:sqlite \
             --outfile=../app/src/main/assets/nodejs-project/main.js
 
       - name: Unduh runtime nodejs-mobile
