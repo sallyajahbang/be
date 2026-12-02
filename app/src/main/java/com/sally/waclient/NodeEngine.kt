@@ -21,10 +21,11 @@ object NodeEngine {
         if (started) return
         started = true
 
-        val authDir = File(context.filesDir, "auth").apply { mkdirs() }
+        val base = appBaseDir(context)
+        val authDir = File(base, "auth").apply { mkdirs() }
 
         // nodejs-mobile butuh file nyata di disk, jadi salin main.js dari assets
-        val script = File(context.filesDir, "main.js")
+        val script = File(base, "main.js")
         context.assets.open("nodejs-project/main.js").use { input ->
             script.outputStream().use { input.copyTo(it) }
         }
