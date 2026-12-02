@@ -27,6 +27,12 @@ object NodeEngine {
         val base = appBaseDir(context)
         val authDir = File(base, "auth").apply { mkdirs() }
 
+        // Mode uji: kalau file "no-engine" ada, Node tidak dijalankan (untuk memisahkan penyebab crash)
+        if (File(base, "no-engine").exists()) {
+            breadcrumb(context, "no-engine flag ada: engine TIDAK dijalankan")
+            return
+        }
+
         // nodejs-mobile butuh file nyata di disk, jadi salin main.js dari assets
         val script = File(base, "main.js")
         context.assets.open("nodejs-project/main.js").use { input ->
