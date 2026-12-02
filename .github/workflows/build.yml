@@ -37,7 +37,7 @@ jobs:
             cp tmp/nodejs-mobile/bin/$abi/libnode.so app/src/main/jniLibs/$abi/
           done
           echo "--- simbol yang di-export libnode.so (arm64) ---"
-          nm -D --defined-only tmp/nodejs-mobile/bin/arm64-v8a/libnode.so | grep -iE " (node_start|node::Start|napi_module_register|node_embedding)" || true
+          nm -D --defined-only tmp/nodejs-mobile/bin/arm64-v8a/libnode.so | grep -iE "node_start|node5Start|StartEiPPc|napi_module_register|node_embedding|NodeMobile|node_mobile" || true
           nm -D --defined-only tmp/nodejs-mobile/bin/arm64-v8a/libnode.so | wc -l
 
       - uses: actions/setup-java@v4
@@ -50,7 +50,7 @@ jobs:
           gradle-version: 8.9
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --no-daemon
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
