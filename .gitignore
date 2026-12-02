@@ -1,10 +1,9 @@
-node-engine/node_modules/
-app/src/main/assets/nodejs-project/
-app/src/main/jniLibs/
-app/libs/*
-!app/libs/.gitkeep
-build/
+*.iml
 .gradle/
+build/
 local.properties
-*.jks
-auth/
+.idea/
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/

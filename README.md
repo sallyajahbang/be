@@ -1,17 +1,14 @@
-# WA Client (Android)
+# Sally Gallery
 
-Engine Baileys (`@itsliaaa/baileys`, diambil dari GitHub) dibundel jadi `main.js`
-dan dijalankan di dalam APK lewat nodejs-mobile. UI: Kotlin + Jetpack Compose.
+Galeri Android (Kotlin, Jetpack Compose, Material 3) untuk membuka:
+- Foto (JPEG, PNG, WebP, HEIC, dll.)
+- GIF animasi
+- Video (dengan pemutar ExoPlayer)
+- File RAW (DNG, CR2, NEF, ARW, ORF, RAF, RW2, PEF, dan lainnya)
+
+Catatan RAW: aplikasi menampilkan JPEG preview yang tertanam di dalam file RAW.
+Demosaic RAW penuh belum dilakukan.
 
 ## Build
-Push ke `main`, lalu ambil APK dari tab Actions > run terakhir > Artifacts.
-
-## Hal yang perlu diverifikasi
-1. URL nodejs-mobile di `.github/workflows/build.yml` (nama asset dan versi).
-2. Nama class Java di `NodeEngine.kt` (`com.janeasystems.nodejs.NodeJS`) sesuai release yang dipakai.
-3. `@itsliaaa/baileys` v7 kemungkinan butuh Node >= 20; nodejs-mobile v18 bisa tidak kompatibel.
-   Pilih release nodejs-mobile yang berbasis Node 20 atau lebih baru jika tersedia.
-
-## Catatan
-- Session disimpan di `filesDir/auth`. Uninstall app = login hilang.
-- Pakai nomor cadangan. Automasi WhatsApp tidak resmi berisiko kena banned.
+Push ke GitHub. Workflow `Build APK` akan menghasilkan APK debug yang bisa diunduh
+dari tab Actions > run terkait > Artifacts.
