@@ -8,106 +8,79 @@ import android.provider.MediaStore
 enum class MediaKind { IMAGE, GIF, VIDEO, RAW }
 
 data class MediaItem(
+    val id: Long,
     val uri: Uri,
     val name: String,
-    val mimeType: String,
-    val dateAdded: Long,
+    val mime: String?,
     val kind: MediaKind,
 )
 
+fun MediaKind.label(): String? = when (this) {
+    MediaKind.IMAGE -> null
+    MediaKind.GIF -> "GIF"
+    MediaKind.VIDEO -> "VIDEO"
+    MediaKind.RAW -> "RAW"
+}
+
 object MediaRepository {
 
-    val RAW_EXTENSIONS: List<String> = listOf(
-        "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2",
-        "orf", "raf", "rw2", "pef", "srw", "raw", "3fr", "erf", "kdc", "mrw", "x3f",
+    private val RAW_EXTENSIONS = setOf(
+        "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "srw",
     )
 
+    /** Loads images, GIFs, videos and RAW files from MediaStore, newest first. */
     fun load(context: Context): List<MediaItem> {
-        val out = ArrayList<MediaItem>()
+        val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        val idCol = MediaStore.Files.FileColumns._ID
+        val nameCol = MediaStore.Files.FileColumns.DISPLAY_NAME
+        val mimeCol = MediaStore.Files.FileColumns.MIME_TYPE
+        val typeCol = MediaStore.Files.FileColumns.MEDIA_TYPE
+        val dateCol = MediaStore.Files.FileColumns.DATE_ADDED
 
-        // Gambar & GIF (RAW dilewati di sini, diambil dari tabel Files)
-        scan(
-            context = context,
-            collection = MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            selection = null,
-            selectionArgs = null,
-            out = out,
-        ) { name, mime ->
-            when {
-                isRaw(name) -> null
-                mime == "image/gif" || name.endsWith(".gif", ignoreCase = true) -> MediaKind.GIF
-                mime.startsWith("image/") -> MediaKind.IMAGE
-                else -> null
-            }
-        }
+        val projection = arrayOf(idCol, nameCol, mimeCol, dateCol)
 
-        // Video
-        scan(
-            context = context,
-            collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
-            selection = null,
-            selectionArgs = null,
-            out = out,
-        ) { _, mime -> if (mime.startsWith("video/")) MediaKind.VIDEO else null }
+        // Image + video media types, plus RAW extensions that MediaStore may not classify as images.
+        val rawClause = RAW_EXTENSIONS.joinToString(" OR ") { "LOWER($nameCol) LIKE ?" }
+        val selection = "($typeCol = ? OR $typeCol = ? OR $rawClause)"
+        val args = (
+            listOf(
+                MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
+                MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
+            ) + RAW_EXTENSIONS.map { "%.$it" }
+            ).toTypedArray()
+        val sortOrder = "$dateCol DESC"
 
-        // RAW: tabel Files difilter berdasarkan ekstensi
-        val rawSelection = RAW_EXTENSIONS.joinToString(" OR ") {
-            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
-        }
-        val rawArgs = RAW_EXTENSIONS.map { "%.$it" }.toTypedArray()
-        scan(
-            context = context,
-            collection = MediaStore.Files.getContentUri("external"),
-            selection = rawSelection,
-            selectionArgs = rawArgs,
-            out = out,
-        ) { name, _ -> if (isRaw(name)) MediaKind.RAW else null }
-
-        return out.sortedByDescending { it.dateAdded }
-    }
-
-    private fun isRaw(name: String): Boolean =
-        name.substringAfterLast('.', "").lowercase() in RAW_EXTENSIONS
-
-    private fun scan(
-        context: Context,
-        collection: Uri,
-        selection: String?,
-        selectionArgs: Array<String>?,
-        out: MutableList<MediaItem>,
-        classify: (name: String, mime: String) -> MediaKind?,
-    ) {
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.DATE_ADDED,
-        )
-
-        context.contentResolver.query(
-            collection,
-            projection,
-            selection,
-            selectionArgs,
-            "${MediaStore.MediaColumns.DATE_ADDED} DESC",
-        )?.use { cursor ->
-            val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
-            val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+        val result = mutableListOf<MediaItem>()
+        context.contentResolver.query(collection, projection, selection, args, sortOrder)?.use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(idCol)
+            val nameIdx = cursor.getColumnIndexOrThrow(nameCol)
+            val mimeIdx = cursor.getColumnIndexOrThrow(mimeCol)
 
             while (cursor.moveToNext()) {
-                val name = cursor.getString(nameCol) ?: continue
-                val mime = cursor.getString(mimeCol) ?: ""
+                val id = cursor.getLong(idIdx)
+                val name = cursor.getString(nameIdx) ?: continue
+                val mime = cursor.getString(mimeIdx)
                 val kind = classify(name, mime) ?: continue
-                out += MediaItem(
-                    uri = ContentUris.withAppendedId(collection, cursor.getLong(idCol)),
+                result += MediaItem(
+                    id = id,
+                    uri = ContentUris.withAppendedId(collection, id),
                     name = name,
-                    mimeType = mime,
-                    dateAdded = cursor.getLong(dateCol),
+                    mime = mime,
                     kind = kind,
                 )
             }
+        }
+        return result
+    }
+
+    private fun classify(name: String, mime: String?): MediaKind? {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return when {
+            ext in RAW_EXTENSIONS -> MediaKind.RAW
+            mime?.startsWith("video/") == true -> MediaKind.VIDEO
+            mime == "image/gif" || ext == "gif" -> MediaKind.GIF
+            mime?.startsWith("image/") == true -> MediaKind.IMAGE
+            else -> null
         }
     }
 }

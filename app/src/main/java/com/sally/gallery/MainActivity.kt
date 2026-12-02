@@ -9,30 +9,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import coil.ImageLoader
+import coil.decode.GifDecoder
+import coil.decode.VideoFrameDecoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -40,33 +32,62 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) {
-                AppRoot()
+            GalleryTheme {
+                GalleryApp(context = applicationContext)
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AppRoot() {
-    val context = LocalContext.current
-
-    var granted by remember { mutableStateOf(hasMediaPermission(context)) }
-    var loading by remember { mutableStateOf(granted) }
-    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-
-    // Daftar & posisi yang sedang dibuka di viewer
-    var viewerList by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var viewerStart by remember { mutableIntStateOf(0) }
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) {
-        granted = hasMediaPermission(context)
+private fun mediaPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        val list = mutableListOf(
+            Manifest.permission.READ_MEDIA_IMAGES,
+            Manifest.permission.READ_MEDIA_VIDEO,
+        )
+        if (Build.VERSION.SDK_INT >= 34) {
+            list += "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+        }
+        list.toTypedArray()
+    } else {
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
-    LaunchedEffect(granted) {
+private fun hasMediaPermission(context: Context): Boolean =
+    mediaPermissions().any {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+
+@Composable
+private fun GalleryApp(context: Context) {
+    val c = galleryColors
+
+    val loader = remember {
+        ImageLoader.Builder(context)
+            .components {
+                add(GifDecoder.Factory())
+                add(VideoFrameDecoder.Factory())
+            }
+            .build()
+    }
+
+    var granted by remember { mutableStateOf(hasMediaPermission(context)) }
+    var loading by remember { mutableStateOf(false) }
+    var reloadKey by remember { mutableIntStateOf(0) }
+    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var viewerIndex by rememberSaveable { mutableStateOf(-1) }
+
+    val requestPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) { result ->
+        granted = result.values.any { it }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!granted) requestPermission.launch(mediaPermissions())
+    }
+
+    LaunchedEffect(granted, reloadKey) {
         if (granted) {
             loading = true
             items = withContext(Dispatchers.IO) { MediaRepository.load(context) }
@@ -74,58 +95,26 @@ fun AppRoot() {
         }
     }
 
-    if (viewerList.isNotEmpty()) {
-        ViewerScreen(
-            items = viewerList,
-            startIndex = viewerStart,
-            onBack = { viewerList = emptyList() },
-        )
-        return
-    }
+    Box(Modifier.fillMaxSize().background(c.background)) {
+        when {
+            !granted -> PermissionScreen(
+                onRequest = { requestPermission.launch(mediaPermissions()) },
+            )
 
-    Scaffold(
-        topBar = { TopAppBar(title = { Text("Sally Gallery") }) },
-    ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            when {
-                !granted -> Column(
-                    Modifier.align(Alignment.Center).padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text("Aplikasi butuh izin untuk membaca foto, video, dan file RAW.")
-                    Button(
-                        onClick = { permissionLauncher.launch(requiredPermissions()) },
-                        modifier = Modifier.padding(top = 16.dp),
-                    ) { Text("Izinkan akses") }
-                }
+            viewerIndex in items.indices -> ViewerScreen(
+                items = items,
+                startIndex = viewerIndex,
+                loader = loader,
+                onBack = { viewerIndex = -1 },
+            )
 
-                loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
-
-                items.isEmpty() -> Text(
-                    "Tidak ada media ditemukan",
-                    modifier = Modifier.align(Alignment.Center),
-                )
-
-                else -> GalleryScreen(
-                    items = items,
-                    onOpen = { list, index ->
-                        viewerStart = index
-                        viewerList = list
-                    },
-                )
-            }
+            else -> GalleryScreen(
+                items = items,
+                loading = loading,
+                loader = loader,
+                onOpen = { viewerIndex = it },
+                onRefresh = { reloadKey++ },
+            )
         }
     }
 }
-
-private fun requiredPermissions(): Array<String> =
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
-    } else {
-        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    }
-
-private fun hasMediaPermission(context: Context): Boolean =
-    requiredPermissions().all {
-        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-    }

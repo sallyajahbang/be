@@ -1,225 +1,163 @@
 package com.sally.gallery
 
-import android.graphics.Bitmap
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.CircularProgressIndicator
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.positionChanged
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.media3.common.MediaItem as ExoMediaItem
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
-import coil.compose.AsyncImage
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import coil.ImageLoader
+import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
+import coil.request.ImageRequest
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ViewerScreen(items: List<MediaItem>, startIndex: Int, onBack: () -> Unit) {
-    val pagerState = rememberPagerState(
-        initialPage = startIndex.coerceIn(0, items.lastIndex),
-        pageCount = { items.size },
-    )
+fun ViewerScreen(
+    items: List<MediaItem>,
+    startIndex: Int,
+    loader: ImageLoader,
+    onBack: () -> Unit,
+) {
     BackHandler(onBack = onBack)
+
+    val c = galleryColors
+    val context = LocalContext.current
+    val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { items.size })
+    val current = items.getOrNull(pagerState.currentPage) ?: return
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
             val item = items[page]
-            when (item.kind) {
-                MediaKind.VIDEO -> VideoPage(item.uri, isCurrent = pagerState.currentPage == page)
-                MediaKind.RAW -> RawPage(item)
-                MediaKind.IMAGE, MediaKind.GIF -> ZoomBox {
-                    AsyncImage(
-                        model = item.uri,
-                        contentDescription = item.name,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+            if (item.kind == MediaKind.VIDEO) {
+                // Only the visible page gets a player, so off-screen videos don't keep playing.
+                if (page == pagerState.currentPage) {
+                    VideoPage(uri = item.uri)
+                } else {
+                    Box(Modifier.fillMaxSize())
                 }
+            } else {
+                ImagePage(item = item, loader = loader)
             }
         }
 
+        // Top bar
         Row(
             Modifier
-                .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.5f))
-                .statusBarsPadding()
-                .padding(4.dp),
+                .background(Color(0x99000000))
+                .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Kembali",
-                    tint = Color.White,
+            BasicText(
+                text = "‹ Kembali",
+                modifier = Modifier.clickable(onClick = onBack).padding(8.dp),
+                style = TextStyle(color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+            )
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                BasicText(
+                    text = current.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(color = c.text, fontSize = 14.sp),
+                )
+                BasicText(
+                    text = "${pagerState.currentPage + 1} / ${items.size}" +
+                        (current.kind.label()?.let { " · $it" } ?: ""),
+                    style = TextStyle(color = c.textMuted, fontSize = 12.sp),
                 )
             }
-            Text(
-                text = items[pagerState.currentPage].name,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(end = 12.dp),
+            BasicText(
+                text = "Buka…",
+                modifier = Modifier
+                    .clickable { openWithOtherApp(context, current) }
+                    .padding(8.dp),
+                style = TextStyle(color = c.accent, fontSize = 14.sp),
             )
         }
     }
 }
 
-/** Area zoom dengan pinch; geser satu jari tetap diteruskan ke pager saat belum di-zoom. */
 @Composable
-private fun ZoomBox(content: @Composable () -> Unit) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
+private fun ImagePage(item: MediaItem, loader: ImageLoader) {
+    val context = LocalContext.current
+    val request = remember(item.uri) { ImageRequest.Builder(context).data(item.uri).build() }
+    var failed by remember(item.uri) { mutableStateOf(false) }
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Main)
-                        val multiTouch = event.changes.size > 1
-                        if (multiTouch || scale > 1f) {
-                            val zoom = event.calculateZoom()
-                            val pan = event.calculatePan()
-                            scale = (scale * zoom).coerceIn(1f, 5f)
-                            offset = if (scale > 1f) offset + pan else Offset.Zero
-                            if (scale > 1f || multiTouch) {
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            }
-                        }
-                    }
-                }
-            }
-            .graphicsLayer(
-                scaleX = scale,
-                scaleY = scale,
-                translationX = offset.x,
-                translationY = offset.y,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AsyncImage(
+            model = request,
+            imageLoader = loader,
+            contentDescription = item.name,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+            onState = { state -> failed = state is AsyncImagePainter.State.Error },
+        )
+        if (failed) {
+            BasicText(
+                text = "Format ${item.kind.label()} belum bisa ditampilkan di sini.\n" +
+                    "Tekan \"Buka…\" untuk membuka dengan aplikasi lain.",
+                modifier = Modifier.padding(24.dp),
+                style = TextStyle(color = Color.White, fontSize = 14.sp),
+            )
+        }
     }
 }
 
 @Composable
-private fun VideoPage(uri: Uri, isCurrent: Boolean) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-
-    val player = remember(uri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(ExoMediaItem.fromUri(uri))
-            repeatMode = Player.REPEAT_MODE_ONE
-            prepare()
-        }
-    }
-
-    DisposableEffect(player) {
-        onDispose { player.release() }
-    }
-
-    // Hanya halaman yang aktif yang diputar
-    LaunchedEffect(isCurrent) {
-        player.playWhenReady = isCurrent
-    }
-
-    // Pause saat aplikasi di-background
-    DisposableEffect(lifecycleOwner, player) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) player.pause()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
+private fun VideoPage(uri: Uri) {
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
-            PlayerView(ctx).apply {
-                this.player = player
-                useController = true
+            VideoView(ctx).apply {
+                setVideoURI(uri)
+                setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
+                setOnPreparedListener { mp ->
+                    mp.isLooping = false
+                    start()
+                }
+                requestFocus()
             }
         },
+        onRelease = { view -> view.stopPlayback() },
     )
 }
 
-@Composable
-private fun RawPage(item: MediaItem) {
-    val context = LocalContext.current
-    val state by produceState<Pair<Boolean, Bitmap?>>(initialValue = false to null, item.uri) {
-        value = true to withContext(Dispatchers.IO) {
-            RawPreviewDecoder.decode(context, item.uri, maxSide = 3000)
-        }
+private fun openWithOtherApp(context: Context, item: MediaItem) {
+    val mime = item.mime ?: context.contentResolver.getType(item.uri) ?: "*/*"
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(item.uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val (loaded, bitmap) = state
-        when {
-            !loaded -> CircularProgressIndicator(color = Color.White)
-            bitmap == null -> Text(
-                "Preview RAW tidak tersedia",
-                color = Color.White,
-            )
-            else -> ZoomBox {
-                Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = item.name,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+    runCatching {
+        context.startActivity(Intent.createChooser(intent, "Buka dengan"))
     }
 }

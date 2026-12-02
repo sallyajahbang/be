@@ -1,121 +1,151 @@
 package com.sally.gallery
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.spacedBy
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 
-private val FILTERS: List<Pair<String, MediaKind?>> = listOf(
-    "Semua" to null,
-    "Foto" to MediaKind.IMAGE,
-    "GIF" to MediaKind.GIF,
-    "Video" to MediaKind.VIDEO,
-    "RAW" to MediaKind.RAW,
-)
-
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun GalleryScreen(items: List<MediaItem>, onOpen: (List<MediaItem>, Int) -> Unit) {
-    var filter by rememberSaveable { mutableStateOf<MediaKind?>(null) }
-    val visible = remember(items, filter) {
-        if (filter == null) items else items.filter { it.kind == filter }
+fun PermissionScreen(onRequest: () -> Unit) {
+    val c = galleryColors
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            BasicText(
+                text = "Gallery butuh izin akses media",
+                style = TextStyle(color = c.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+            )
+            Spacer(Modifier.height(16.dp))
+            BasicText(
+                text = "Izinkan",
+                modifier = Modifier
+                    .clickable(onClick = onRequest)
+                    .background(c.accent)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                style = TextStyle(color = Color.Black, fontSize = 16.sp, fontWeight = FontWeight.Bold),
+            )
+        }
     }
+}
 
+@Composable
+fun GalleryScreen(
+    items: List<MediaItem>,
+    loading: Boolean,
+    loader: ImageLoader,
+    onOpen: (Int) -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val c = galleryColors
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .fillMaxWidth()
+                .background(c.surface)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            FILTERS.forEach { (label, kind) ->
-                FilterChip(
-                    selected = filter == kind,
-                    onClick = { filter = kind },
-                    label = { Text(label) },
-                )
-            }
+            BasicText(
+                text = "Gallery · ${items.size} item",
+                modifier = Modifier.weight(1f),
+                style = TextStyle(color = c.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
+            )
+            BasicText(
+                text = if (loading) "Memuat…" else "Muat ulang",
+                modifier = Modifier
+                    .clickable(enabled = !loading, onClick = onRefresh)
+                    .padding(8.dp),
+                style = TextStyle(color = c.accent, fontSize = 14.sp),
+            )
         }
 
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(110.dp),
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            itemsIndexed(visible, key = { _, item -> item.uri.toString() }) { index, item ->
-                MediaTile(item) { onOpen(visible, index) }
+        if (items.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                BasicText(
+                    text = if (loading) "Memuat…" else "Tidak ada media",
+                    style = TextStyle(color = c.textMuted, fontSize = 15.sp),
+                )
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                    Thumb(item = item, loader = loader, onClick = { onOpen(index) })
+                }
             }
         }
     }
 }
 
 @Composable
-private fun MediaTile(item: MediaItem, onClick: () -> Unit) {
+private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
+    val c = galleryColors
+    val context = LocalContext.current
+    val request = remember(item.uri) {
+        ImageRequest.Builder(context)
+            .data(item.uri)
+            .size(360)
+            .build()
+    }
+
     Box(
         Modifier
+            .fillMaxWidth()
             .aspectRatio(1f)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(c.surface)
             .clickable(onClick = onClick),
     ) {
-        if (item.kind == MediaKind.RAW) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("RAW", style = MaterialTheme.typography.titleMedium)
+        AsyncImage(
+            model = request,
+            imageLoader = loader,
+            contentDescription = item.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+        item.kind.label()?.let { label ->
+            Box(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(4.dp)
+                    .background(Color(0xCC000000))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+            ) {
+                BasicText(
+                    text = label,
+                    style = TextStyle(color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                )
             }
-        } else {
-            AsyncImage(
-                model = item.uri,
-                contentDescription = item.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        val badge = when (item.kind) {
-            MediaKind.VIDEO -> "▶"
-            MediaKind.GIF -> "GIF"
-            MediaKind.RAW -> "RAW"
-            MediaKind.IMAGE -> null
-        }
-        if (badge != null) {
-            Text(
-                text = badge,
-                color = Color.White,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .background(Color.Black.copy(alpha = 0.6f))
-                    .padding(horizontal = 4.dp, vertical = 2.dp),
-            )
         }
     }
 }
