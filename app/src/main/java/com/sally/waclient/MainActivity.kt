@@ -2,11 +2,6 @@ package com.sally.waclient
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.util.Log
-import java.io.File
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -29,8 +24,9 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        installCrashLogger(this)
+        breadcrumb(this, "MainActivity.onCreate")
         NodeEngine.start(this)
+        breadcrumb(this, "NodeEngine.start returned")
         setContent { MaterialTheme { AppRoot() } }
     }
 }
@@ -133,17 +129,3 @@ fun AppRoot() {
     }
 }
 
-// Tulis stack trace crash ke Android/data/com.sally.waclient/files/crash.txt
-private fun installCrashLogger(context: Context) {
-    val base = appBaseDir(context)
-    val previous = Thread.getDefaultUncaughtExceptionHandler()
-    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-        runCatching {
-            val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-            File(base, "crash.txt").appendText(
-                "=== $time thread=${thread.name}\n${Log.getStackTraceString(error)}\n\n"
-            )
-        }
-        previous?.uncaughtException(thread, error)
-    }
-}

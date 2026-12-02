@@ -21,6 +21,7 @@ object NodeEngine {
         if (started) return
         started = true
 
+        breadcrumb(context, "NodeEngine.start enter")
         val base = appBaseDir(context)
         val authDir = File(base, "auth").apply { mkdirs() }
 
@@ -30,10 +31,13 @@ object NodeEngine {
             script.outputStream().use { input.copyTo(it) }
         }
 
+        breadcrumb(context, "main.js copied, starting thread")
         Thread {
             Log.i(TAG, "starting node: ${script.absolutePath}")
+            breadcrumb(context, "calling node::Start")
             val code = startNode(arrayOf("node", script.absolutePath, authDir.absolutePath))
             Log.e(TAG, "node exited with code $code")
+            breadcrumb(context, "node::Start returned $code")
         }.apply {
             name = "node-engine"
             isDaemon = true
