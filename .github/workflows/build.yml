@@ -32,7 +32,7 @@ jobs:
           echo "Asset: $ASSET_URL"
           curl -fL -o tmp/nodejs-mobile.zip "$ASSET_URL"
           unzip -o -q tmp/nodejs-mobile.zip -d tmp/nodejs-mobile
-          for abi in arm64-v8a armeabi-v7a x86_64; do
+          for abi in arm64-v8a; do
             mkdir -p app/src/main/jniLibs/$abi
             cp tmp/nodejs-mobile/bin/$abi/libnode.so app/src/main/jniLibs/$abi/
           done
