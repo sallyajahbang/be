@@ -1,9 +1,12 @@
 package com.sally.gallery
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Build
 import android.util.LruCache
-import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,13 +22,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,16 +40,13 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil.ImageLoader
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Thumbnail size in px. Small = less memory and smoother scrolling. */
-private const val THUMB_PX = 240
+/** Ukuran sisi terpanjang thumbnail dalam px. Makin kecil makin ringan dan halus saat scroll. */
+private const val THUMB_PX = 200
 
-/** Memory cache for system thumbnails, so scrolling back up doesn't reload them. */
+/** Cache thumbnail di memori supaya scroll balik ke atas tidak memuat ulang. */
 private object ThumbCache {
     private val cache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 8 / 1024).toInt(),
@@ -58,6 +58,12 @@ private object ThumbCache {
     fun put(key: String, bitmap: Bitmap) {
         cache.put(key, bitmap)
     }
+}
+
+private sealed class ThumbState {
+    data object Loading : ThumbState()
+    class Ready(val bitmap: ImageBitmap) : ThumbState()
+    data object Failed : ThumbState()
 }
 
 @Composable
@@ -86,7 +92,7 @@ fun PermissionScreen(onRequest: () -> Unit) {
 fun GalleryScreen(
     items: List<MediaItem>,
     loading: Boolean,
-    loader: ImageLoader,
+    gridState: LazyGridState,
     onOpen: (Int) -> Unit,
     onRefresh: () -> Unit,
 ) {
@@ -123,6 +129,7 @@ fun GalleryScreen(
         } else {
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
+                state = gridState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 contentPadding = PaddingValues(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -133,7 +140,7 @@ fun GalleryScreen(
                     key = { _, item -> item.id },
                     contentType = { _, item -> item.kind },
                 ) { index, item ->
-                    Thumb(item = item, loader = loader, onClick = { onOpen(index) })
+                    Thumb(item = item, onClick = { onOpen(index) })
                 }
             }
         }
@@ -141,8 +148,14 @@ fun GalleryScreen(
 }
 
 @Composable
-private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
+private fun Thumb(item: MediaItem, onClick: () -> Unit) {
     val c = galleryColors
+    val context = LocalContext.current
+    val state by produceState<ThumbState>(ThumbState.Loading, item.uri) {
+        value = withContext(Dispatchers.IO) {
+            loadThumb(context, item)?.let { ThumbState.Ready(it.asImageBitmap()) } ?: ThumbState.Failed
+        }
+    }
 
     Box(
         Modifier
@@ -151,10 +164,19 @@ private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
             .background(c.surface)
             .clickable(onClick = onClick),
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            SystemThumb(item)
-        } else {
-            CoilThumb(item, loader)
+        when (val s = state) {
+            is ThumbState.Ready -> Image(
+                bitmap = s.bitmap,
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            is ThumbState.Failed -> BasicText(
+                text = item.kind.label() ?: "IMG",
+                modifier = Modifier.align(Alignment.Center),
+                style = TextStyle(color = c.textMuted, fontSize = 14.sp, fontWeight = FontWeight.Bold),
+            )
+            ThumbState.Loading -> Unit
         }
 
         item.kind.label()?.let { label ->
@@ -174,49 +196,64 @@ private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
     }
 }
 
-/**
- * Android 10+: the system generates and caches small thumbnails for images, GIFs,
- * videos and many RAW files. This is much faster than decoding in-app, and GIFs
- * show as a still frame, so the grid doesn't animate dozens of GIFs at once.
- */
-@Composable
-private fun SystemThumb(item: MediaItem) {
-    val context = LocalContext.current
-    val bitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, key1 = item.uri) {
-        val key = item.uri.toString()
-        value = withContext(Dispatchers.IO) {
-            ThumbCache.get(key) ?: runCatching {
-                context.contentResolver.loadThumbnail(item.uri, Size(THUMB_PX, THUMB_PX), null)
-            }.getOrNull()?.also { ThumbCache.put(key, it) }
-        }?.asImageBitmap()
-    }
+/** Mengembalikan thumbnail statis (frame pertama untuk GIF), atau null kalau gagal. */
+private fun loadThumb(context: Context, item: MediaItem): Bitmap? {
+    val key = item.uri.toString()
+    ThumbCache.get(key)?.let { return it }
 
-    bitmap?.let { bm ->
-        Image(
-            bitmap = bm,
-            contentDescription = item.name,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+    val bitmap = if (item.kind == MediaKind.VIDEO) {
+        videoThumb(context, item.uri)
+    } else {
+        imageThumb(context, item.uri)
+    }
+    if (bitmap != null) ThumbCache.put(key, bitmap)
+    return bitmap
+}
+
+/** Gambar, GIF (frame pertama), dan RAW yang bisa dibaca BitmapFactory. Di-decode dengan sample size supaya kecil. */
+private fun imageThumb(context: Context, uri: Uri): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= THUMB_PX && bounds.outHeight / (sample * 2) >= THUMB_PX) {
+            sample *= 2
+        }
+
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    } catch (e: Exception) {
+        null
     }
 }
 
-/** Android 9 and below: fall back to Coil. */
-@Composable
-private fun CoilThumb(item: MediaItem, loader: ImageLoader) {
-    val context = LocalContext.current
-    val request = remember(item.uri) {
-        ImageRequest.Builder(context)
-            .data(item.uri)
-            .size(THUMB_PX)
-            .bitmapConfig(Bitmap.Config.RGB_565)
-            .build()
+/** Frame pertama video, sudah di-scale ke ukuran thumbnail. */
+private fun videoThumb(context: Context, uri: Uri): Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(context, uri)
+        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+
+        if (w > 0 && h > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            val scale = THUMB_PX.toFloat() / maxOf(w, h)
+            retriever.getScaledFrameAtTime(
+                0L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                (w * scale).toInt().coerceAtLeast(1),
+                (h * scale).toInt().coerceAtLeast(1),
+            )
+        } else {
+            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        }
+    } catch (e: Exception) {
+        null
+    } finally {
+        retriever.release()
     }
-    AsyncImage(
-        model = request,
-        imageLoader = loader,
-        contentDescription = item.name,
-        contentScale = ContentScale.Crop,
-        modifier = Modifier.fillMaxSize(),
-    )
 }

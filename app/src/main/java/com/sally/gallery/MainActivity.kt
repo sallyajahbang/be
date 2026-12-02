@@ -12,21 +12,30 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import coil.ImageLoader
 import coil.decode.GifDecoder
 import coil.decode.VideoFrameDecoder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val PREFS_NAME = "gallery_prefs"
+private const val KEY_INDEX = "grid_index"
+private const val KEY_OFFSET = "grid_offset"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,6 +80,16 @@ private fun GalleryApp(context: Context) {
             .build()
     }
 
+    // Posisi scroll terakhir: dibaca sekali saat app dibuka, disimpan setiap kali berubah.
+    val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    val savedIndex = remember { prefs.getInt(KEY_INDEX, 0) }
+    val savedOffset = remember { prefs.getInt(KEY_OFFSET, 0) }
+
+    // State grid dipegang di sini (bukan di GalleryScreen), supaya tidak hilang saat viewer dibuka.
+    val gridState = rememberLazyGridState()
+    val scope = rememberCoroutineScope()
+    var restored by remember { mutableStateOf(false) }
+
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
     var loading by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -95,6 +114,25 @@ private fun GalleryApp(context: Context) {
         }
     }
 
+    // Pulihkan posisi scroll setelah daftar media termuat.
+    LaunchedEffect(items) {
+        if (items.isNotEmpty() && !restored) {
+            gridState.scrollToItem(savedIndex.coerceAtMost(items.lastIndex), savedOffset)
+            restored = true
+        }
+    }
+
+    // Simpan posisi scroll. Baru aktif setelah dipulihkan, supaya nilai lama tidak tertimpa.
+    LaunchedEffect(restored) {
+        if (restored) {
+            snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+                .distinctUntilChanged()
+                .collect { (index, offset) ->
+                    prefs.edit().putInt(KEY_INDEX, index).putInt(KEY_OFFSET, offset).apply()
+                }
+        }
+    }
+
     Box(Modifier.fillMaxSize().background(c.background)) {
         when {
             !granted -> PermissionScreen(
@@ -105,13 +143,17 @@ private fun GalleryApp(context: Context) {
                 items = items,
                 startIndex = viewerIndex,
                 loader = loader,
-                onBack = { viewerIndex = -1 },
+                onBack = { index ->
+                    viewerIndex = -1
+                    // Grid langsung scroll ke foto terakhir yang dibuka di viewer.
+                    scope.launch { gridState.scrollToItem(index) }
+                },
             )
 
             else -> GalleryScreen(
                 items = items,
                 loading = loading,
-                loader = loader,
+                gridState = gridState,
                 onOpen = { viewerIndex = it },
                 onRefresh = { reloadKey++ },
             )

@@ -45,13 +45,13 @@ fun ViewerScreen(
     items: List<MediaItem>,
     startIndex: Int,
     loader: ImageLoader,
-    onBack: () -> Unit,
+    onBack: (Int) -> Unit,
 ) {
-    BackHandler(onBack = onBack)
-
     val c = galleryColors
     val context = LocalContext.current
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { items.size })
+    // Kembali memberi tahu index foto yang sedang dilihat, supaya grid bisa scroll ke sana.
+    BackHandler { onBack(pagerState.currentPage) }
     val current = items.getOrNull(pagerState.currentPage) ?: return
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -79,7 +79,7 @@ fun ViewerScreen(
         ) {
             BasicText(
                 text = "‹ Kembali",
-                modifier = Modifier.clickable(onClick = onBack).padding(8.dp),
+                modifier = Modifier.clickable { onBack(pagerState.currentPage) }.padding(8.dp),
                 style = TextStyle(color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
             )
             Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
