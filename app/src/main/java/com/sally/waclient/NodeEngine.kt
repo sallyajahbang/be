@@ -1,6 +1,7 @@
 package com.sally.waclient
 
 import android.content.Context
+import android.system.Os
 import android.util.Log
 import java.io.File
 
@@ -32,6 +33,10 @@ object NodeEngine {
         }
 
         breadcrumb(context, "main.js copied, starting thread")
+        // Android tidak punya TMPDIR bawaan; nodejs-mobile (dan plugin resminya) memakai cacheDir
+        Os.setenv("TMPDIR", context.cacheDir.absolutePath, true)
+        breadcrumb(context, "TMPDIR=${context.cacheDir.absolutePath}")
+
         Thread {
             Log.i(TAG, "starting node: ${script.absolutePath}")
             breadcrumb(context, "calling node::Start")
