@@ -1,6 +1,10 @@
 package com.sally.gallery
 
 import android.graphics.Bitmap
+import android.os.Build
+import android.util.LruCache
+import android.util.Size
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,10 +23,14 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -32,9 +40,25 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Thumbnail decode size in px. Small = less memory and smoother scrolling. */
+/** Thumbnail size in px. Small = less memory and smoother scrolling. */
 private const val THUMB_PX = 240
+
+/** Memory cache for system thumbnails, so scrolling back up doesn't reload them. */
+private object ThumbCache {
+    private val cache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 8 / 1024).toInt(),
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+    fun put(key: String, bitmap: Bitmap) {
+        cache.put(key, bitmap)
+    }
+}
 
 @Composable
 fun PermissionScreen(onRequest: () -> Unit) {
@@ -119,14 +143,6 @@ fun GalleryScreen(
 @Composable
 private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
     val c = galleryColors
-    val context = LocalContext.current
-    val request = remember(item.uri) {
-        ImageRequest.Builder(context)
-            .data(item.uri)
-            .size(THUMB_PX)
-            .bitmapConfig(Bitmap.Config.RGB_565) // setengah memori dibanding ARGB_8888
-            .build()
-    }
 
     Box(
         Modifier
@@ -135,13 +151,12 @@ private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
             .background(c.surface)
             .clickable(onClick = onClick),
     ) {
-        AsyncImage(
-            model = request,
-            imageLoader = loader,
-            contentDescription = item.name,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            SystemThumb(item)
+        } else {
+            CoilThumb(item, loader)
+        }
+
         item.kind.label()?.let { label ->
             Box(
                 Modifier
@@ -157,4 +172,51 @@ private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
             }
         }
     }
+}
+
+/**
+ * Android 10+: the system generates and caches small thumbnails for images, GIFs,
+ * videos and many RAW files. This is much faster than decoding in-app, and GIFs
+ * show as a still frame, so the grid doesn't animate dozens of GIFs at once.
+ */
+@Composable
+private fun SystemThumb(item: MediaItem) {
+    val context = LocalContext.current
+    val bitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, key1 = item.uri) {
+        val key = item.uri.toString()
+        value = withContext(Dispatchers.IO) {
+            ThumbCache.get(key) ?: runCatching {
+                context.contentResolver.loadThumbnail(item.uri, Size(THUMB_PX, THUMB_PX), null)
+            }.getOrNull()?.also { ThumbCache.put(key, it) }
+        }?.asImageBitmap()
+    }
+
+    bitmap?.let { bm ->
+        Image(
+            bitmap = bm,
+            contentDescription = item.name,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** Android 9 and below: fall back to Coil. */
+@Composable
+private fun CoilThumb(item: MediaItem, loader: ImageLoader) {
+    val context = LocalContext.current
+    val request = remember(item.uri) {
+        ImageRequest.Builder(context)
+            .data(item.uri)
+            .size(THUMB_PX)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        imageLoader = loader,
+        contentDescription = item.name,
+        contentScale = ContentScale.Crop,
+        modifier = Modifier.fillMaxSize(),
+    )
 }
