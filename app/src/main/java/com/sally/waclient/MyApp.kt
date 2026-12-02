@@ -10,7 +10,8 @@ import java.util.Locale
 class MyApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        breadcrumb(this, "Application.onCreate")
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        breadcrumb(this, "Application.onCreate version=$version")
         installCrashLogger(this)
     }
 }
