@@ -1,5 +1,6 @@
 node-engine/node_modules/
 app/src/main/assets/nodejs-project/
+app/src/main/jniLibs/
 app/libs/*
 !app/libs/.gitkeep
 build/

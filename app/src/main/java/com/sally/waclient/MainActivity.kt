@@ -6,12 +6,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -31,21 +34,23 @@ fun AppRoot() {
     var qr by remember { mutableStateOf<Bitmap?>(null) }
     var pairCode by remember { mutableStateOf<String?>(null) }
     var phone by remember { mutableStateOf("") }
-    var usePairing by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    // Latch: sekali engine merespons, dialog tidak muncul lagi
+    var engineReady by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         while (true) {
             val s = withContext(Dispatchers.IO) { WaApi.getStatus() }
             status = s
+            if (s != null) engineReady = true
             if (s?.status == "waiting_qr") {
                 qr = withContext(Dispatchers.IO) { WaApi.getQrBitmap() }
             }
             if (s?.status == "waiting_pairing") {
                 pairCode = withContext(Dispatchers.IO) { WaApi.getPairingCode() }
             }
-            delay(2000)
+            delay(if (engineReady) 2000 else 500)
         }
     }
 
@@ -72,11 +77,7 @@ fun AppRoot() {
 
                 "logged_out" -> Text("Sesi keluar. Restart app untuk mulai ulang.")
 
-                else -> {
-                    Text("Menyiapkan engine...")
-                    Spacer(Modifier.height(16.dp))
-                    CircularProgressIndicator()
-                }
+                else -> Text("Menunggu status...")
             }
 
             if (status?.status == "waiting_qr" || status?.status == "disconnected" || status == null) {
@@ -86,11 +87,12 @@ fun AppRoot() {
                     onValueChange = { phone = it },
                     label = { Text("Nomor HP (628xxxx), untuk pairing code") },
                     singleLine = true,
+                    enabled = engineReady,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(8.dp))
                 Button(
-                    enabled = !busy && phone.length >= 10,
+                    enabled = engineReady && !busy && phone.length >= 10,
                     onClick = {
                         busy = true
                         scope.launch {
@@ -99,6 +101,26 @@ fun AppRoot() {
                         }
                     }
                 ) { Text("Minta pairing code") }
+            }
+        }
+    }
+
+    // Modal blokir semua interaksi di bawahnya selama engine belum siap.
+    // onDismissRequest kosong dan back/klik luar dimatikan, jadi dialog tidak bisa ditutup manual.
+    if (!engineReady) {
+        Dialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false)
+        ) {
+            Surface(shape = RoundedCornerShape(16.dp), tonalElevation = 6.dp) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(16.dp))
+                    Text("Menyiapkan engine...")
+                }
             }
         }
     }

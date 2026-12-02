@@ -1,10 +1,20 @@
 package com.sally.waclient
 
 import android.content.Context
+import android.util.Log
 import java.io.File
 
 object NodeEngine {
+    private const val TAG = "NodeEngine"
     private var started = false
+
+    init {
+        // libnode.so ikut dimuat sebagai dependency dari waclient_bridge
+        System.loadLibrary("waclient_bridge")
+    }
+
+    // Diimplementasikan di native-lib.cpp, memanggil node::Start
+    private external fun startNode(args: Array<String>): Int
 
     @Synchronized
     fun start(context: Context) {
@@ -13,14 +23,20 @@ object NodeEngine {
 
         val authDir = File(context.filesDir, "auth").apply { mkdirs() }
 
-        // Salin main.js dari assets ke disk (nodejs-mobile butuh file nyata)
+        // nodejs-mobile butuh file nyata di disk, jadi salin main.js dari assets
         val script = File(context.filesDir, "main.js")
         context.assets.open("nodejs-project/main.js").use { input ->
             script.outputStream().use { input.copyTo(it) }
         }
 
-        // TODO: panggil libnode.so lewat JNI (native glue). Lihat log step diagnostik nm.
-        // Sementara engine belum dijalankan, UI tetap bisa dibuka.
-        android.util.Log.i("NodeEngine", "script=${script.absolutePath} auth=${authDir.absolutePath}")
+        Thread {
+            Log.i(TAG, "starting node: ${script.absolutePath}")
+            val code = startNode(arrayOf("node", script.absolutePath, authDir.absolutePath))
+            Log.e(TAG, "node exited with code $code")
+        }.apply {
+            name = "node-engine"
+            isDaemon = true
+            start()
+        }
     }
 }
