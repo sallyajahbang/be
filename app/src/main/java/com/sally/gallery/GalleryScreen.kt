@@ -1,5 +1,6 @@
 package com.sally.gallery
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,6 +32,9 @@ import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+
+/** Thumbnail decode size in px. Small = less memory and smoother scrolling. */
+private const val THUMB_PX = 240
 
 @Composable
 fun PermissionScreen(onRequest: () -> Unit) {
@@ -100,7 +104,11 @@ fun GalleryScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+                itemsIndexed(
+                    items,
+                    key = { _, item -> item.id },
+                    contentType = { _, item -> item.kind },
+                ) { index, item ->
                     Thumb(item = item, loader = loader, onClick = { onOpen(index) })
                 }
             }
@@ -115,7 +123,8 @@ private fun Thumb(item: MediaItem, loader: ImageLoader, onClick: () -> Unit) {
     val request = remember(item.uri) {
         ImageRequest.Builder(context)
             .data(item.uri)
-            .size(360)
+            .size(THUMB_PX)
+            .bitmapConfig(Bitmap.Config.RGB_565) // setengah memori dibanding ARGB_8888
             .build()
     }
 

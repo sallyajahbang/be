@@ -109,7 +109,14 @@ fun ViewerScreen(
 @Composable
 private fun ImagePage(item: MediaItem, loader: ImageLoader) {
     val context = LocalContext.current
-    val request = remember(item.uri) { ImageRequest.Builder(context).data(item.uri).build() }
+    // Decode at screen size, not at the original resolution (a 12MP photo is ~48MB in memory).
+    val metrics = context.resources.displayMetrics
+    val request = remember(item.uri) {
+        ImageRequest.Builder(context)
+            .data(item.uri)
+            .size(metrics.widthPixels, metrics.heightPixels)
+            .build()
+    }
     var failed by remember(item.uri) { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
