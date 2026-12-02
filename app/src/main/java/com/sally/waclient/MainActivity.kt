@@ -1,0 +1,105 @@
+package com.sally.waclient
+
+import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        NodeEngine.start(this)
+        setContent { MaterialTheme { AppRoot() } }
+    }
+}
+
+@Composable
+fun AppRoot() {
+    var status by remember { mutableStateOf<WaApi.Status?>(null) }
+    var qr by remember { mutableStateOf<Bitmap?>(null) }
+    var pairCode by remember { mutableStateOf<String?>(null) }
+    var phone by remember { mutableStateOf("") }
+    var usePairing by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val s = withContext(Dispatchers.IO) { WaApi.getStatus() }
+            status = s
+            if (s?.status == "waiting_qr") {
+                qr = withContext(Dispatchers.IO) { WaApi.getQrBitmap() }
+            }
+            if (s?.status == "waiting_pairing") {
+                pairCode = withContext(Dispatchers.IO) { WaApi.getPairingCode() }
+            }
+            delay(2000)
+        }
+    }
+
+    Scaffold { padding ->
+        Column(
+            modifier = Modifier.padding(padding).fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            when (status?.status) {
+                "connected" -> Text("Terhubung ke WhatsApp", style = MaterialTheme.typography.titleLarge)
+
+                "waiting_qr" -> {
+                    Text("Scan QR di WhatsApp > Perangkat tertaut")
+                    Spacer(Modifier.height(16.dp))
+                    qr?.let { Image(it.asImageBitmap(), null, Modifier.size(260.dp)) }
+                }
+
+                "waiting_pairing" -> {
+                    Text("Masukkan kode ini di WhatsApp > Perangkat tertaut > Tautkan dengan nomor HP")
+                    Spacer(Modifier.height(16.dp))
+                    Text(pairCode ?: "...", style = MaterialTheme.typography.displaySmall)
+                }
+
+                "logged_out" -> Text("Sesi keluar. Restart app untuk mulai ulang.")
+
+                else -> {
+                    Text("Menyiapkan engine...")
+                    Spacer(Modifier.height(16.dp))
+                    CircularProgressIndicator()
+                }
+            }
+
+            if (status?.status == "waiting_qr" || status?.status == "disconnected" || status == null) {
+                Spacer(Modifier.height(24.dp))
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("Nomor HP (628xxxx), untuk pairing code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    enabled = !busy && phone.length >= 10,
+                    onClick = {
+                        busy = true
+                        scope.launch {
+                            withContext(Dispatchers.IO) { WaApi.requestPairingCode(phone) }
+                            busy = false
+                        }
+                    }
+                ) { Text("Minta pairing code") }
+            }
+        }
+    }
+}

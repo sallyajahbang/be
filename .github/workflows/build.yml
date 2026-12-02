@@ -1,0 +1,51 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Bundle engine jadi satu file CJS
+        working-directory: node-engine
+        run: |
+          npm install
+          npx esbuild index.js --bundle --platform=node --format=cjs \
+            --outfile=../app/src/main/assets/nodejs-project/main.js
+
+      - name: Unduh runtime nodejs-mobile
+        # VERIFIKASI: cek nama asset dan versi terbaru di
+        # github.com/nodejs-mobile/nodejs-mobile/releases lalu ganti URL di bawah.
+        run: |
+          mkdir -p tmp
+          curl -fL -o tmp/nodejs-mobile.zip \
+            "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/nodejs-mobile-v18.20.4/nodejs-mobile-v18.20.4-android.zip"
+          unzip -o tmp/nodejs-mobile.zip -d tmp/nodejs-mobile
+          find tmp/nodejs-mobile -name "*.aar" -exec cp {} app/libs/ \;
+          ls -la app/libs
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wa-client-debug
+          path: app/build/outputs/apk/debug/*.apk

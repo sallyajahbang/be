@@ -1,0 +1,9 @@
+node-engine/node_modules/
+app/src/main/assets/nodejs-project/
+app/libs/*
+!app/libs/.gitkeep
+build/
+.gradle/
+local.properties
+*.jks
+auth/
