@@ -23,16 +23,17 @@ jobs:
             --external:bun:sqlite \
             --outfile=../app/src/main/assets/nodejs-project/main.js
 
-      - name: Unduh runtime nodejs-mobile
-        # VERIFIKASI: cek nama asset dan versi terbaru di
-        # github.com/nodejs-mobile/nodejs-mobile/releases lalu ganti URL di bawah.
+      - name: Unduh runtime nodejs-mobile (release terbaru digidem)
         run: |
           mkdir -p tmp
-          curl -fL -o tmp/nodejs-mobile.zip \
-            "https://github.com/nodejs-mobile/nodejs-mobile/releases/download/nodejs-mobile-v18.20.4/nodejs-mobile-v18.20.4-android.zip"
-          unzip -o tmp/nodejs-mobile.zip -d tmp/nodejs-mobile
-          find tmp/nodejs-mobile -name "*.aar" -exec cp {} app/libs/ \;
-          ls -la app/libs
+          ASSET_URL=$(curl -fsSL https://api.github.com/repos/digidem/nodejs-mobile/releases/latest \
+            | grep -o '"browser_download_url": *"[^"]*nodejs-mobile-android-[^"]*"' \
+            | grep -v lite | head -1 | sed 's/.*"\(https[^"]*\)"/\1/')
+          echo "Asset: $ASSET_URL"
+          curl -fL -o tmp/nodejs-mobile.zip "$ASSET_URL"
+          unzip -l tmp/nodejs-mobile.zip
+          unzip -o -q tmp/nodejs-mobile.zip -d tmp/nodejs-mobile
+          find tmp/nodejs-mobile -type f | head -100
 
       - uses: actions/setup-java@v4
         with:
