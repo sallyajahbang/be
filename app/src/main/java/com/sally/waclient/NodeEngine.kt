@@ -13,22 +13,14 @@ object NodeEngine {
 
         val authDir = File(context.filesDir, "auth").apply { mkdirs() }
 
-        // nodejs-mobile butuh file nyata di disk, jadi salin main.js dari assets
+        // Salin main.js dari assets ke disk (nodejs-mobile butuh file nyata)
         val script = File(context.filesDir, "main.js")
         context.assets.open("nodejs-project/main.js").use { input ->
             script.outputStream().use { input.copyTo(it) }
         }
 
-        Thread {
-            // VERIFIKASI: nama class dan method start sesuai versi nodejs-mobile.
-            // Blocking, jadi wajib di thread sendiri.
-            com.janeasystems.nodejs.NodeJS.start(
-                arrayOf("node", script.absolutePath, authDir.absolutePath)
-            )
-        }.apply {
-            name = "node-engine"
-            isDaemon = true
-            start()
-        }
+        // TODO: panggil libnode.so lewat JNI (native glue). Lihat log step diagnostik nm.
+        // Sementara engine belum dijalankan, UI tetap bisa dibuka.
+        android.util.Log.i("NodeEngine", "script=${script.absolutePath} auth=${authDir.absolutePath}")
     }
 }

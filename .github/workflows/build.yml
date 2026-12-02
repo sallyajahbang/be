@@ -31,9 +31,14 @@ jobs:
             | grep -v lite | head -1 | sed 's/.*"\(https[^"]*\)"/\1/')
           echo "Asset: $ASSET_URL"
           curl -fL -o tmp/nodejs-mobile.zip "$ASSET_URL"
-          unzip -l tmp/nodejs-mobile.zip
           unzip -o -q tmp/nodejs-mobile.zip -d tmp/nodejs-mobile
-          find tmp/nodejs-mobile -type f | head -100
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            mkdir -p app/src/main/jniLibs/$abi
+            cp tmp/nodejs-mobile/bin/$abi/libnode.so app/src/main/jniLibs/$abi/
+          done
+          echo "--- simbol yang di-export libnode.so (arm64) ---"
+          nm -D --defined-only tmp/nodejs-mobile/bin/arm64-v8a/libnode.so | grep -iE " (node_start|node::Start|napi_module_register|node_embedding)" || true
+          nm -D --defined-only tmp/nodejs-mobile/bin/arm64-v8a/libnode.so | wc -l
 
       - uses: actions/setup-java@v4
         with:
