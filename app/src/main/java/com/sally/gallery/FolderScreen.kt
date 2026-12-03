@@ -1,6 +1,7 @@
 package com.sally.gallery
 
 import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Rect
@@ -108,7 +109,7 @@ private fun FolderCell(folder: MediaFolder, onClick: (cover: Rect) -> Unit) {
     Column(Modifier.clickable(onClick = { onClick(cover.rect) }, indication = null, interactionSource = null)) {
         FolderCover(
             folder.media.first(),
-            Modifier.onGloballyPositioned { cover.rect = Rect(it.positionInRoot(), it.size.toSize()) },
+            Modifier.onGloballyPositioned { cover.coordinates = it },
         )
         BasicText(
             text = folder.name,
@@ -125,7 +126,10 @@ private fun FolderCell(folder: MediaFolder, onClick: (cover: Rect) -> Unit) {
     }
 }
 
-/** Posisi sampul di layar; bukan state karena hanya dibaca saat diketuk. */
+/** Posisi sampul di layar; dihitung saat diketuk, supaya ikut transformasi layer (animasi pindah tab). */
 private class CoverBounds {
-    var rect: Rect = Rect.Zero
+    var coordinates: LayoutCoordinates? = null
+    val rect: Rect
+        get() = coordinates?.takeIf { it.isAttached }
+            ?.let { Rect(it.positionInRoot(), it.size.toSize()) } ?: Rect.Zero
 }

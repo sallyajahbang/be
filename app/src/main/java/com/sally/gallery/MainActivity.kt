@@ -1,14 +1,10 @@
 package com.sally.gallery
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
+import com.sally.glass.LocalBackdrop
+import com.sally.glass.backdropSource
+import com.sally.glass.rememberBackdropState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.BoxScope
@@ -44,8 +40,6 @@ private const val PREFS_NAME = "gallery_prefs"
 private const val KEY_INDEX = "grid_index_v3"
 private const val KEY_OFFSET = "grid_offset_v3"
 
-private val TabEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-
 class MainActivity : ComponentActivity() {
     private val viewModel: GalleryViewModel by viewModels()
 
@@ -73,6 +67,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun GalleryApp(context: Context, vm: GalleryViewModel) {
     val c = galleryColors
+    // Latar blur tab bar: seluruh konten tab. Tab bar ada di luar konten ini, jadi tidak ikut bergeser.
+    val tabBackdrop = rememberBackdropState()
 
     val loader = remember {
         ImageLoader.Builder(context)
@@ -191,38 +187,16 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
         Thumbs.clearFailures()
         vm.reload()
     }
-    val tabBar: @Composable BoxScope.() -> Unit = {
-        GalleryTabBar(
-            selected = vm.tab,
-            onSelect = { tab ->
-                // Mengetuk tab Folder saat sudah di sana kembali ke daftar folder.
-                if (tab == GalleryTab.FOLDERS && vm.tab == tab) closeFolder() else vm.tab = tab
-            },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
-    }
-
     Box(Modifier.fillMaxSize().background(c.background)) {
         if (vm.access == MediaAccess.NONE) {
             PermissionScreen(
                 onRequest = { requestPermission.launch(mediaPermissions()) },
             )
         } else {
-            // Pindah tab: geser sedikit + pudar. Masuk/keluar folder diatur animasi FolderSpread, bukan di sini.
-            AnimatedContent(
-                targetState = vm.tab,
-                modifier = Modifier.fillMaxSize(),
-                transitionSpec = {
-                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                    (
-                        fadeIn(tween(220, delayMillis = 60)) +
-                            slideInHorizontally(tween(280, easing = TabEasing)) { it / 8 * dir }
-                        ) togetherWith (
-                        fadeOut(tween(110)) +
-                            slideOutHorizontally(tween(280, easing = TabEasing)) { -it / 8 * dir }
-                        )
-                },
-                label = "tab",
+            // Pindah tab: hanya konten yang bergeser. Masuk/keluar folder diatur animasi FolderSpread.
+            TabHost(
+                target = vm.tab,
+                modifier = Modifier.fillMaxSize().backdropSource(tabBackdrop).background(c.background),
             ) { tab ->
                 if (tab == GalleryTab.PHOTOS) {
                     GalleryScreen(
@@ -239,7 +213,6 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                         onSelectMore = { requestPermission.launch(mediaPermissions()) },
                         title = "Gallery",
                         onBack = null,
-                        bottomBar = tabBar,
                     )
                 } else if (folder == null) {
                     FolderScreen(
@@ -253,7 +226,7 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                             vm.openFolder = opened.path
                         },
                         onRetry = refresh,
-                        bottomBar = tabBar,
+                        bottomBar = {},
                     )
                 } else {
                     GalleryScreen(
@@ -276,9 +249,20 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                             if (spread?.closing == true) vm.openFolder = null
                             spread = null
                         },
-                        bottomBar = tabBar,
                     )
                 }
+            }
+
+            // Tab bar satu, diam di tempat; di bawah viewer.
+            CompositionLocalProvider(LocalBackdrop provides tabBackdrop) {
+                GalleryTabBar(
+                    selected = vm.tab,
+                    onSelect = { tab ->
+                        // Mengetuk tab Folder saat sudah di sana kembali ke daftar folder.
+                        if (tab == GalleryTab.FOLDERS && vm.tab == tab) closeFolder() else vm.tab = tab
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
 
             val s = vm.session

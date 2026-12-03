@@ -1,6 +1,14 @@
 package com.sally.gallery
 
 import androidx.compose.ui.zIndex
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
@@ -75,8 +83,13 @@ private const val COLLAPSE_MS = 420
  * Semua index di sini adalah index grid (sudah termasuk header tanggal).
  */
 class GridGeometry(private val state: LazyGridState) {
-    /** Pojok kiri atas grid di koordinat root. */
-    var origin: Offset = Offset.Zero
+    /**
+     * Pojok kiri atas grid di koordinat root. Dihitung saat dibaca (bukan disimpan), supaya ikut
+     * transformasi layer seperti animasi pindah tab yang tidak memicu layout ulang.
+     */
+    var coordinates: LayoutCoordinates? = null
+    val origin: Offset
+        get() = coordinates?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
 
     /** Tinggi area yang tertutup toolbar (atas) dan navigation bar (bawah), dalam px. */
     var topInset: Int = 0
@@ -88,8 +101,9 @@ class GridGeometry(private val state: LazyGridState) {
         val top = info.offset.y
         val bottom = top + info.size.height
         if (fullyVisible && (top < topInset || bottom > layout.viewportSize.height - bottomInset)) return null
-        val left = origin.x + info.offset.x
-        return Rect(left, origin.y + top, left + info.size.width, origin.y + bottom)
+        val o = origin
+        val left = o.x + info.offset.x
+        return Rect(left, o.y + top, left + info.size.width, o.y + bottom)
     }
 
     /** Rect sel untuk index; kalau belum terlihat penuh, grid di-scroll dulu ke sana. */
@@ -209,7 +223,7 @@ fun GalleryScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .sideInsetsPadding()
-                        .onGloballyPositioned { geometry.origin = it.positionInRoot() }
+                        .onGloballyPositioned { geometry.coordinates = it }
                         // Satu detektor tap untuk seluruh grid, bukan satu handler per item.
                         .pointerInput(gridState) {
                             detectTapGestures(
@@ -259,6 +273,12 @@ fun GalleryScreen(
             }
         }
 
+        // Animasi keluar folder: sampul muncul di tujuan, jadi ada yang "mendarat" walau foto pertama
+        // sudah di-scroll keluar layar.
+        if (spread != null && spread.closing) {
+            data.media.firstOrNull()?.let { ClosingCover(it, spread) }
+        }
+
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
             Toolbar(
                 title = title,
@@ -281,6 +301,22 @@ fun GalleryScreen(
             }
             bottomBar()
         }
+    }
+}
+
+/** Sampul yang memudar masuk di posisi sampul pada daftar folder selama animasi keluar. */
+@Composable
+private fun ClosingCover(item: MediaItem, spread: FolderSpread) {
+    val density = LocalDensity.current
+    val o = spread.origin
+    Box(
+        Modifier
+            .offset { IntOffset(o.left.roundToInt(), o.top.roundToInt()) }
+            .size(with(density) { o.width.toDp() }, with(density) { o.height.toDp() })
+            .graphicsLayer { alpha = ((0.45f - spread.progress.value) / 0.35f).coerceIn(0f, 1f) }
+            .clip(RoundedCornerShape(16.dp)),
+    ) {
+        Thumb(item, showBadge = false)
     }
 }
 
