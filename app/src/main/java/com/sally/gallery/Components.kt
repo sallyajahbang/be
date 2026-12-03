@@ -39,7 +39,7 @@ import androidx.compose.ui.unit.sp
 import java.util.Locale
 
 /** Ikon buatan sendiri, digambar dengan Canvas (tanpa library ikon). */
-enum class GIcon { Back, Open, Play, Pause }
+enum class GIcon { Back, Open, Play, Pause, Info, Trash, Share, Wallpaper, Move, Rename, Close, Check, Plus }
 
 @Composable
 fun GalleryIcon(
@@ -78,6 +78,133 @@ fun GalleryIcon(
                     lineTo(w * 0.84f, w * 0.4f)
                 }
                 drawPath(arrow, color = tint, style = stroke)
+            }
+
+            GIcon.Info -> {
+                drawCircle(tint, radius = w * 0.37f, center = Offset(w * 0.5f, w * 0.5f), style = stroke)
+                drawCircle(tint, radius = w * 0.055f, center = Offset(w * 0.5f, w * 0.34f))
+                drawLine(tint, Offset(w * 0.5f, w * 0.47f), Offset(w * 0.5f, w * 0.7f), stroke.width, StrokeCap.Round)
+            }
+
+            GIcon.Trash -> {
+                val lid = Path().apply {
+                    moveTo(w * 0.18f, w * 0.27f)
+                    lineTo(w * 0.82f, w * 0.27f)
+                    moveTo(w * 0.4f, w * 0.27f)
+                    lineTo(w * 0.4f, w * 0.17f)
+                    lineTo(w * 0.6f, w * 0.17f)
+                    lineTo(w * 0.6f, w * 0.27f)
+                }
+                drawPath(lid, color = tint, style = stroke)
+                val body = Path().apply {
+                    moveTo(w * 0.27f, w * 0.27f)
+                    lineTo(w * 0.31f, w * 0.82f)
+                    lineTo(w * 0.69f, w * 0.82f)
+                    lineTo(w * 0.73f, w * 0.27f)
+                    moveTo(w * 0.43f, w * 0.43f)
+                    lineTo(w * 0.43f, w * 0.67f)
+                    moveTo(w * 0.57f, w * 0.43f)
+                    lineTo(w * 0.57f, w * 0.67f)
+                }
+                drawPath(body, color = tint, style = stroke)
+            }
+
+            GIcon.Share -> {
+                val a = Offset(w * 0.25f, w * 0.5f)
+                val b = Offset(w * 0.75f, w * 0.22f)
+                val c = Offset(w * 0.75f, w * 0.78f)
+                drawLine(tint, a, b, stroke.width, StrokeCap.Round)
+                drawLine(tint, a, c, stroke.width, StrokeCap.Round)
+                drawCircle(tint, w * 0.12f, a)
+                drawCircle(tint, w * 0.12f, b)
+                drawCircle(tint, w * 0.12f, c)
+            }
+
+            GIcon.Wallpaper -> {
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.26f, w * 0.1f),
+                    size = Size(w * 0.48f, w * 0.8f),
+                    cornerRadius = CornerRadius(w * 0.1f),
+                    style = stroke,
+                )
+                drawCircle(tint, w * 0.06f, Offset(w * 0.5f, w * 0.34f))
+                val hills = Path().apply {
+                    moveTo(w * 0.26f, w * 0.74f)
+                    lineTo(w * 0.42f, w * 0.57f)
+                    lineTo(w * 0.54f, w * 0.69f)
+                    lineTo(w * 0.62f, w * 0.61f)
+                    lineTo(w * 0.74f, w * 0.74f)
+                }
+                drawPath(hills, color = tint, style = stroke)
+            }
+
+            GIcon.Move -> {
+                val folder = Path().apply {
+                    moveTo(w * 0.1f, w * 0.3f)
+                    lineTo(w * 0.1f, w * 0.2f)
+                    lineTo(w * 0.38f, w * 0.2f)
+                    lineTo(w * 0.46f, w * 0.3f)
+                }
+                drawPath(folder, color = tint, style = stroke)
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(w * 0.1f, w * 0.3f),
+                    size = Size(w * 0.8f, w * 0.52f),
+                    cornerRadius = CornerRadius(w * 0.1f),
+                    style = stroke,
+                )
+                val arrow = Path().apply {
+                    moveTo(w * 0.3f, w * 0.56f)
+                    lineTo(w * 0.7f, w * 0.56f)
+                    moveTo(w * 0.58f, w * 0.44f)
+                    lineTo(w * 0.7f, w * 0.56f)
+                    lineTo(w * 0.58f, w * 0.68f)
+                }
+                drawPath(arrow, color = tint, style = stroke)
+            }
+
+            GIcon.Rename -> {
+                val pencil = Path().apply {
+                    moveTo(w * 0.16f, w * 0.84f)
+                    lineTo(w * 0.2f, w * 0.64f)
+                    lineTo(w * 0.64f, w * 0.2f)
+                    lineTo(w * 0.8f, w * 0.36f)
+                    lineTo(w * 0.36f, w * 0.8f)
+                    close()
+                    moveTo(w * 0.54f, w * 0.3f)
+                    lineTo(w * 0.7f, w * 0.46f)
+                }
+                drawPath(pencil, color = tint, style = stroke)
+            }
+
+            GIcon.Close -> {
+                val x = Path().apply {
+                    moveTo(w * 0.26f, w * 0.26f)
+                    lineTo(w * 0.74f, w * 0.74f)
+                    moveTo(w * 0.74f, w * 0.26f)
+                    lineTo(w * 0.26f, w * 0.74f)
+                }
+                drawPath(x, color = tint, style = stroke)
+            }
+
+            GIcon.Check -> {
+                val check = Path().apply {
+                    moveTo(w * 0.22f, w * 0.52f)
+                    lineTo(w * 0.43f, w * 0.72f)
+                    lineTo(w * 0.78f, w * 0.3f)
+                }
+                drawPath(check, color = tint, style = stroke)
+            }
+
+            GIcon.Plus -> {
+                val plus = Path().apply {
+                    moveTo(w * 0.5f, w * 0.22f)
+                    lineTo(w * 0.5f, w * 0.78f)
+                    moveTo(w * 0.22f, w * 0.5f)
+                    lineTo(w * 0.78f, w * 0.5f)
+                }
+                drawPath(plus, color = tint, style = stroke)
             }
 
             GIcon.Pause -> {

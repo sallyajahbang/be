@@ -196,6 +196,12 @@ fun ViewerScreen(
     resolveCellRect: suspend (Int) -> Rect?,
     onPageChanged: (index: Int, mediaId: Long) -> Unit,
     onClosed: () -> Unit,
+    /** Minta persetujuan hapus (dialog sistem); true kalau file sudah terhapus. */
+    onDelete: suspend (MediaItem) -> Boolean,
+    /** Dipanggil setelah animasi hapus selesai, untuk mengeluarkan item dari daftar. */
+    onDeleted: (MediaItem) -> Unit,
+    onShare: (MediaItem) -> Unit,
+    onWallpaper: (MediaItem) -> Unit,
 ) {
     val c = galleryColors
     val context = LocalContext.current
@@ -214,6 +220,14 @@ fun ViewerScreen(
     var closing by remember { mutableStateOf(false) }
     var barsVisible by rememberSaveable { mutableStateOf(true) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    var showInfo by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    // 0 = normal, 1 = halaman yang baru dihapus sudah menghilang.
+    val vanish = remember { Animatable(0f) }
+    val currentOnDelete by rememberUpdatedState(onDelete)
+    val currentOnDeleted by rememberUpdatedState(onDeleted)
+    val currentOnShare by rememberUpdatedState(onShare)
+    val currentOnWallpaper by rememberUpdatedState(onWallpaper)
     // Player halaman aktif; kontrolnya digambar di luar backdrop supaya bisa memblur video.
     var video by remember { mutableStateOf<Pair<Long, VideoController>?>(null) }
     val backdrop = rememberBackdropState()
@@ -238,7 +252,11 @@ fun ViewerScreen(
 
     // Pindah ke media lain: zoom/geser kembali normal.
     val currentId = items[pagerState.currentPage.coerceIn(0, items.lastIndex)].id
-    LaunchedEffect(currentId) { transform.reset() }
+    LaunchedEffect(currentId) {
+        transform.reset()
+        // Setelah hapus: media berikutnya memudar masuk menggantikan yang menghilang.
+        if (vanish.value > 0f) vanish.animateTo(0f, tween(240, easing = OpenEasing))
+    }
 
     val startClose: () -> Unit = {
         if (!closing) {
@@ -351,6 +369,17 @@ fun ViewerScreen(
                     onDragDelta = onDragDelta,
                     onDragEnd = onDragEnd,
                 ) {
+                  Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        if (isCurrent) {
+                            val v = vanish.value
+                            alpha = 1f - v
+                            val s = 1f - 0.12f * v
+                            scaleX = s
+                            scaleY = s
+                        }
+                    },
+                  ) {
                     if (isVideo) {
                         // Video hanya diputar saat halaman aktif dan terlihat.
                         VideoPage(
@@ -366,6 +395,7 @@ fun ViewerScreen(
                     } else {
                         ImagePage(item = item, loader = loader)
                     }
+                  }
                 }
             }
 
@@ -416,24 +446,59 @@ fun ViewerScreen(
                             )
                         }
                         GIconButton(
-                            icon = GIcon.Open,
-                            onClick = { openWithOtherApp(context, current) },
+                            icon = GIcon.Info,
+                            onClick = { showInfo = true },
                         )
                     }
                     Spacer(Modifier.height(uiMetrics().toolbarFade))
                 }
             }
 
-            val active = video
-            if (active != null && active.first == current.id && barAlpha > 0f) {
-                VideoControls(
-                    controller = active.second,
-                    modifier = Modifier
+            // Bawah: kontrol video (kalau video) lalu toolbar aksi. Naik turun bersama toolbar atas.
+            if (barAlpha > 0f) {
+                Column(
+                    Modifier
                         .align(Alignment.BottomCenter)
-                        .graphicsLayer { alpha = barAlpha },
-                )
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = barAlpha
+                            translationY = (1f - barAlpha) * 24.dp.toPx()
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    val active = video
+                    if (active != null && active.first == current.id) {
+                        VideoControls(controller = active.second, withBottomInset = false)
+                    }
+                    ActionBar(
+                        listOf(
+                            BarAction(GIcon.Trash, "Hapus", enabled = !busy && !closing, danger = true) {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        val target = current
+                                        if (currentOnDelete(target)) {
+                                            vanish.animateTo(1f, tween(240, easing = CloseEasing))
+                                            currentOnDeleted(target)
+                                        }
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            BarAction(GIcon.Share, "Bagikan", enabled = !busy) { currentOnShare(current) },
+                            BarAction(
+                                GIcon.Wallpaper,
+                                "Wallpaper",
+                                enabled = !busy && current.kind != MediaKind.VIDEO,
+                            ) { currentOnWallpaper(current) },
+                        ),
+                    )
+                }
             }
         }
+
+        InfoSheet(item = current, visible = showInfo, onDismiss = { showInfo = false })
     }
 }
 
@@ -724,12 +789,14 @@ private fun ImagePage(item: MediaItem, loader: ImageLoader) {
             onState = { state -> failed = state is AsyncImagePainter.State.Error },
         )
         if (failed) {
-            BasicText(
-                text = "Format ${item.kind.label()} belum bisa ditampilkan di sini.\n" +
-                    "Tekan \"Buka…\" untuk membuka dengan aplikasi lain.",
-                modifier = Modifier.padding(24.dp),
-                style = TextStyle(color = Color.White, fontSize = 14.sp),
-            )
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(
+                    text = "Format ${item.mime ?: item.name.substringAfterLast('.')} belum bisa ditampilkan di sini.",
+                    style = TextStyle(color = Color.White, fontSize = 14.sp),
+                )
+                Spacer(Modifier.height(16.dp))
+                GButton(text = "Buka dengan aplikasi lain", onClick = { openWithOtherApp(context, item) })
+            }
         }
     }
 }
@@ -796,11 +863,14 @@ private fun VideoPage(
             ThumbLayer(item)
         }
         if (controller?.failed == true) {
-            BasicText(
-                text = "Video ini tidak bisa diputar di sini.\nCoba buka dengan aplikasi lain.",
-                modifier = Modifier.padding(24.dp),
-                style = TextStyle(color = Color.White, fontSize = 14.sp),
-            )
+            Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(
+                    text = "Video ini tidak bisa diputar di sini.",
+                    style = TextStyle(color = Color.White, fontSize = 14.sp),
+                )
+                Spacer(Modifier.height(16.dp))
+                GButton(text = "Buka dengan aplikasi lain", onClick = { openWithOtherApp(context, item) })
+            }
         }
     }
 }

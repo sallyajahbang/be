@@ -32,6 +32,17 @@ object MediaRepository {
         "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "srw",
     )
 
+    /** Dikenali lewat ekstensi kalau MIME-nya kosong / tidak dikenali MediaStore. */
+    private val IMAGE_EXTENSIONS = setOf(
+        "jpg", "jpeg", "jpe", "jfif", "png", "webp", "gif", "bmp", "wbmp",
+        "heic", "heif", "avif", "tif", "tiff", "ico",
+    )
+    private val VIDEO_EXTENSIONS = setOf(
+        "mp4", "m4v", "mkv", "webm", "3gp", "3gpp", "3g2", "mov", "avi", "wmv",
+        "flv", "mts", "m2ts", "mpg", "mpeg", "ogv",
+    )
+    private val ALL_EXTENSIONS = RAW_EXTENSIONS + IMAGE_EXTENSIONS + VIDEO_EXTENSIONS
+
     /** Memuat gambar, GIF, video, dan RAW dari MediaStore, diurutkan dari tanggal diambil terbaru. */
     fun load(context: Context): List<MediaItem> {
         val list = try {
@@ -68,14 +79,14 @@ object MediaRepository {
             if (withTaken) add(takenCol)
         }.toTypedArray()
 
-        // Image + video, ditambah ekstensi RAW yang tidak selalu dikenali MediaStore sebagai gambar.
-        val rawClause = RAW_EXTENSIONS.joinToString(" OR ") { "LOWER($nameCol) LIKE ?" }
+        // Image + video, ditambah ekstensi yang tidak selalu dikenali MediaStore (RAW, dll).
+        val rawClause = ALL_EXTENSIONS.joinToString(" OR ") { "LOWER($nameCol) LIKE ?" }
         val selection = "($typeCol = ? OR $typeCol = ? OR $rawClause)"
         val args = (
             listOf(
                 MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(),
                 MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
-            ) + RAW_EXTENSIONS.map { "%.$it" }
+            ) + ALL_EXTENSIONS.map { "%.$it" }
             ).toTypedArray()
 
         val result = mutableListOf<MediaItem>()
@@ -123,9 +134,9 @@ object MediaRepository {
         val ext = name.substringAfterLast('.', "").lowercase()
         return when {
             ext in RAW_EXTENSIONS -> MediaKind.RAW
-            mime?.startsWith("video/") == true -> MediaKind.VIDEO
+            mime?.startsWith("video/") == true || ext in VIDEO_EXTENSIONS -> MediaKind.VIDEO
             mime == "image/gif" || ext == "gif" -> MediaKind.GIF
-            mime?.startsWith("image/") == true -> MediaKind.IMAGE
+            mime?.startsWith("image/") == true || ext in IMAGE_EXTENSIONS -> MediaKind.IMAGE
             else -> null
         }
     }

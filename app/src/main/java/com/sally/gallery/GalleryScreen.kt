@@ -48,6 +48,16 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
@@ -160,6 +170,10 @@ fun GalleryScreen(
     onOpen: (Int) -> Unit,
     onRefresh: () -> Unit,
     onSelectMore: () -> Unit,
+    selection: SelectionState? = null,
+    onLongPress: (Int) -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
     title: String = "Gallery",
     onBack: (() -> Unit)? = null,
     bottomBar: @Composable BoxScope.() -> Unit = {},
@@ -168,6 +182,7 @@ fun GalleryScreen(
 ) {
     val c = galleryColors
     val currentOnOpen by rememberUpdatedState(onOpen)
+    val currentOnLongPress by rememberUpdatedState(onLongPress)
     val statusTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val entries = data.entries
@@ -233,14 +248,14 @@ fun GalleryScreen(
                         .onGloballyPositioned { geometry.coordinates = it }
                         // Satu detektor tap untuk seluruh grid, bukan satu handler per item.
                         .pointerInput(gridState) {
+                            fun hitIndex(pos: Offset): Int? =
+                                gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    pos.x >= info.offset.x && pos.x < info.offset.x + info.size.width &&
+                                        pos.y >= info.offset.y && pos.y < info.offset.y + info.size.height
+                                }?.index
                             detectTapGestures(
-                                onTap = { pos ->
-                                    val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                        pos.x >= info.offset.x && pos.x < info.offset.x + info.size.width &&
-                                            pos.y >= info.offset.y && pos.y < info.offset.y + info.size.height
-                                    }
-                                    if (hit != null) currentOnOpen(hit.index)
-                                },
+                                onTap = { pos -> hitIndex(pos)?.let { currentOnOpen(it) } },
+                                onLongPress = { pos -> hitIndex(pos)?.let { currentOnLongPress(it) } },
                             )
                         },
                     // Tanpa contentPadding: ruang toolbar/navigation bar dibuat lewat item Inset di awal/akhir daftar.
@@ -256,12 +271,15 @@ fun GalleryScreen(
                         contentType = { index -> entries[index].type },
                     ) { index ->
                         when (val entry = entries[index]) {
-                            is GalleryEntry.Header -> Box(spread?.fadeModifier() ?: Modifier) {
+                            is GalleryEntry.Header -> Box(
+                                if (spread != null) spread.fadeModifier() else Modifier.animateItem(),
+                            ) {
                                 DateHeader(entry.label, metrics)
                             }
                             is GalleryEntry.Media -> Box(
                                 if (spread == null) {
-                                    Modifier
+                                    // Hapus / pindah: item memudar keluar dan sisanya bergeser mengisi tempatnya.
+                                    Modifier.animateItem()
                                 } else {
                                     // Foto yang lebih depan di sampul tetap di atas selama menyebar.
                                     Modifier
@@ -269,7 +287,16 @@ fun GalleryScreen(
                                         .then(spread.cellModifier(entry.mediaIndex, index, gridState, geometry))
                                 },
                             ) {
-                                Thumb(entry.item)
+                                if (selection != null) {
+                                    val id = entry.item.id
+                                    val selected by remember(id, selection) { derivedStateOf { id in selection.ids } }
+                                    val selecting by remember(selection) { derivedStateOf { selection.ids.isNotEmpty() } }
+                                    SelectableBox(selected = selected, selecting = selecting, corner = 12.dp) {
+                                        Thumb(entry.item)
+                                    }
+                                } else {
+                                    Thumb(entry.item)
+                                }
                             }
                             is GalleryEntry.Inset -> Spacer(
                                 Modifier.height(if (entry.bottom) bottomInsetDp else topInsetDp),
@@ -287,7 +314,7 @@ fun GalleryScreen(
         }
 
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
-            Toolbar(
+            SelectionAwareToolbar(
                 title = title,
                 subtitle = when {
                     loading -> "Memuat…"
@@ -295,7 +322,11 @@ fun GalleryScreen(
                     partialAccess -> "${data.media.size} item · akses sebagian"
                     else -> "${data.media.size} item"
                 },
+                total = data.media.size,
+                selectedCount = { selection?.ids?.size ?: 0 },
                 onBack = onBack,
+                onSelectAll = onSelectAll,
+                onClearSelection = onClearSelection,
                 modifier = Modifier.align(Alignment.TopStart),
             ) {
                 if (partialAccess) {
@@ -335,10 +366,14 @@ fun Toolbar(
     subtitle: String,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    backIcon: GIcon = GIcon.Back,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val c = galleryColors
     val metrics = uiMetrics()
+    // Callback terakhir disimpan supaya tombol tetap berfungsi selama animasi keluarnya.
+    val lastBack = remember { arrayOfNulls<() -> Unit>(1) }
+    if (onBack != null) lastBack[0] = onBack
     Column(
         modifier
             .fillMaxWidth()
@@ -356,25 +391,73 @@ fun Toolbar(
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (onBack != null) {
-                GIconButton(icon = GIcon.Back, onClick = onBack)
-                Spacer(Modifier.width(12.dp))
+            AnimatedVisibility(
+                visible = onBack != null,
+                enter = fadeIn() + expandHorizontally(expandFrom = Alignment.Start),
+                exit = fadeOut() + shrinkHorizontally(shrinkTowards = Alignment.Start),
+            ) {
+                Row {
+                    Crossfade(targetState = backIcon, label = "backIcon") { icon ->
+                        GIconButton(icon = icon, onClick = { lastBack[0]?.invoke() })
+                    }
+                    Spacer(Modifier.width(12.dp))
+                }
             }
-            Column(Modifier.weight(1f)) {
-                BasicText(
-                    text = title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold),
-                )
-                BasicText(
-                    text = subtitle,
-                    style = TextStyle(color = c.textMuted, fontSize = 12.sp),
-                )
+            AnimatedContent(
+                targetState = title to subtitle,
+                modifier = Modifier.weight(1f),
+                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) },
+                label = "toolbarTitle",
+            ) { (titleText, subtitleText) ->
+                Column {
+                    BasicText(
+                        text = titleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold),
+                    )
+                    BasicText(
+                        text = subtitleText,
+                        style = TextStyle(color = c.textMuted, fontSize = 12.sp),
+                    )
+                }
             }
             actions()
         }
         Spacer(Modifier.height(metrics.toolbarFade))
+    }
+}
+
+/**
+ * Toolbar yang ikut berubah saat multi-select: "N dipilih", tombol tutup, dan tombol "Semua".
+ * Jumlah dibaca di sini saja, jadi mengetuk item tidak menyusun ulang seluruh layar.
+ */
+@Composable
+private fun SelectionAwareToolbar(
+    title: String,
+    subtitle: String,
+    total: Int,
+    selectedCount: () -> Int,
+    onBack: (() -> Unit)?,
+    onSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    modifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit,
+) {
+    val count = selectedCount()
+    val selecting = count > 0
+    Toolbar(
+        title = if (selecting) "$count dipilih" else title,
+        subtitle = if (selecting) "dari $total item" else subtitle,
+        onBack = if (selecting) onClearSelection else onBack,
+        backIcon = if (selecting) GIcon.Close else GIcon.Back,
+        modifier = modifier,
+    ) {
+        if (selecting) {
+            if (count < total) GButton(text = "Semua", onClick = onSelectAll)
+        } else {
+            actions()
+        }
     }
 }
 

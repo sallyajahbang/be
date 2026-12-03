@@ -13,6 +13,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -42,6 +43,14 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
         private set
     var session by mutableStateOf<ViewerSession?>(null)
+
+    /** Pilihan multi-select (media dan folder). */
+    val selection = SelectionState()
+
+    /** Pesan singkat di bawah layar; hilang sendiri. */
+    var message by mutableStateOf<String?>(null)
+        private set
+    private var messageJob: Job? = null
     // Tab dan folder terakhir disimpan, jadi tetap sama setelah app ditutup.
     private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private var tabState by mutableStateOf(
@@ -94,6 +103,42 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
         requests.trySend(Unit)
     }
 
+    fun toast(text: String) {
+        message = text
+        messageJob?.cancel()
+        messageJob = viewModelScope.launch {
+            delay(2600)
+            message = null
+        }
+    }
+
+    /** Hapus dari daftar sekarang juga (tanpa menunggu MediaStore), supaya animasinya langsung jalan. */
+    fun removeLocal(ids: Set<Long>) = patch { list -> list.filter { it.id !in ids } }
+
+    /** Pindahkan di daftar sekarang juga; [newFolderPath] adalah path lengkap folder tujuan. */
+    fun moveLocal(ids: Set<Long>, newFolderPath: String) = patch { list ->
+        list.map { if (it.id in ids) it.copy(folderPath = newFolderPath) else it }
+    }
+
+    private fun patch(transform: (List<MediaItem>) -> List<MediaItem>) {
+        viewModelScope.launch {
+            val old = data.media
+            val fresh = withContext(Dispatchers.Default) { buildGalleryData(transform(old)) }
+            data = fresh
+            afterDataChanged()
+        }
+    }
+
+    private fun afterDataChanged() {
+        selection.prune(data.media.mapTo(HashSet()) { it.id }, data.folders.mapTo(HashSet()) { it.path })
+        if (data.media.isEmpty()) session = null
+        // Folder yang sedang dibuka sudah kosong/terhapus: kembali ke daftar folder.
+        if (openFolder != null && data.folders.none { it.path == openFolder }) {
+            openFolder = null
+            session = null
+        }
+    }
+
     /** Dipanggil saat app kembali aktif atau setelah dialog izin: izin bisa saja berubah. */
     fun syncAccess(forceReload: Boolean = false) {
         val now = mediaAccess(getApplication())
@@ -122,12 +167,7 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (fresh != null) data = fresh
             error = null
-            if (data.media.isEmpty()) session = null
-            // Folder yang sedang dibuka sudah kosong/terhapus: kembali ke daftar folder.
-            if (openFolder != null && data.folders.none { it.path == openFolder }) {
-                openFolder = null
-                session = null
-            }
+            afterDataChanged()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

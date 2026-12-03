@@ -7,7 +7,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.runtime.remember
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -49,6 +53,11 @@ fun FolderScreen(
     onOpen: (MediaFolder, Rect) -> Unit,
     onRetry: () -> Unit,
     bottomBar: @Composable BoxScope.() -> Unit,
+    selection: SelectionState? = null,
+    onToggle: (MediaFolder) -> Unit = {},
+    onLongPress: (MediaFolder) -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
 ) {
     val c = galleryColors
     val metrics = uiMetrics()
@@ -85,16 +94,34 @@ fun FolderScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(folders, key = { it.path }) { folder ->
-                        FolderCell(folder, onClick = { cover -> onOpen(folder, cover) })
+                        val path = folder.path
+                        val selected by remember(path, selection) {
+                            derivedStateOf { selection != null && path in selection.folders }
+                        }
+                        val selecting by remember(selection) {
+                            derivedStateOf { selection != null && selection.folders.isNotEmpty() }
+                        }
+                        FolderCell(
+                            folder = folder,
+                            selected = selected,
+                            selecting = selecting,
+                            // Hapus / ganti nama: sel memudar keluar dan sisanya bergeser.
+                            modifier = Modifier.animateItem(),
+                            onClick = { cover -> if (selecting) onToggle(folder) else onOpen(folder, cover) },
+                            onLongClick = { onLongPress(folder) },
+                        )
                     }
                 }
             }
         }
 
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
-            Toolbar(
-                title = "Folder",
+            FolderToolbar(
                 subtitle = if (loading) "Memuat…" else "${folders.size} folder",
+                total = folders.size,
+                selectedCount = { selection?.folders?.size ?: 0 },
+                onSelectAll = onSelectAll,
+                onClearSelection = onClearSelection,
                 modifier = Modifier.align(Alignment.TopStart),
             )
             bottomBar()
@@ -103,14 +130,53 @@ fun FolderScreen(
 }
 
 @Composable
-private fun FolderCell(folder: MediaFolder, onClick: (cover: Rect) -> Unit) {
+private fun FolderToolbar(
+    subtitle: String,
+    total: Int,
+    selectedCount: () -> Int,
+    onSelectAll: () -> Unit,
+    onClearSelection: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val count = selectedCount()
+    val selecting = count > 0
+    Toolbar(
+        title = if (selecting) "$count dipilih" else "Folder",
+        subtitle = if (selecting) "dari $total folder" else subtitle,
+        onBack = if (selecting) onClearSelection else null,
+        backIcon = GIcon.Close,
+        modifier = modifier,
+    ) {
+        if (selecting && count < total) GButton(text = "Semua", onClick = onSelectAll)
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderCell(
+    folder: MediaFolder,
+    selected: Boolean,
+    selecting: Boolean,
+    modifier: Modifier,
+    onClick: (cover: Rect) -> Unit,
+    onLongClick: () -> Unit,
+) {
     val c = galleryColors
     val cover = remember { CoverBounds() }
-    Column(Modifier.clickable(onClick = { onClick(cover.rect) }, indication = null, interactionSource = null)) {
-        FolderCover(
-            folder.media.first(),
-            Modifier.onGloballyPositioned { cover.coordinates = it },
-        )
+    Column(
+        modifier.combinedClickable(
+            interactionSource = null,
+            indication = null,
+            onLongClick = onLongClick,
+            onClick = { onClick(cover.rect) },
+        ),
+    ) {
+        SelectableBox(selected = selected, selecting = selecting, corner = 16.dp) {
+            FolderCover(
+                folder.media.first(),
+                Modifier.onGloballyPositioned { cover.coordinates = it },
+            )
+        }
         BasicText(
             text = folder.name,
             maxLines = 1,

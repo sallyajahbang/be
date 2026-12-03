@@ -42,7 +42,7 @@ private val TrackHeight = 10.dp
 
 /** Tombol putar/jeda, waktu, dan progress bar; blur hanya di tombol dan latar track progress bar. */
 @Composable
-fun VideoControls(controller: VideoController, modifier: Modifier = Modifier) {
+fun VideoControls(controller: VideoController, modifier: Modifier = Modifier, withBottomInset: Boolean = true) {
     val c = galleryColors
     var shownMs by remember(controller) { mutableIntStateOf(0) }
     var scrubbing by remember(controller) { mutableStateOf(false) }
@@ -67,9 +67,11 @@ fun VideoControls(controller: VideoController, modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .windowInsetsPadding(
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                WindowInsets.safeDrawing.only(
+                    if (withBottomInset) WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom else WindowInsetsSides.Horizontal,
+                ),
             )
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = if (withBottomInset) 10.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

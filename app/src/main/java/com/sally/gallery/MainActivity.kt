@@ -35,7 +35,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import coil.ImageLoader
 import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.decode.VideoFrameDecoder
+import android.app.Activity
+import android.os.Build
+import androidx.activity.result.IntentSenderRequest
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+
+private enum class BarMode { Tabs, Media, Folders }
 
 private const val PREFS_NAME = "gallery_prefs"
 private const val KEY_INDEX = "grid_index_v3"
@@ -74,7 +100,12 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
     val loader = remember {
         ImageLoader.Builder(context)
             .components {
-                add(GifDecoder.Factory())
+                // Android 9+: GIF dan WebP animasi lewat ImageDecoder; di bawahnya hanya GIF.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(ImageDecoderDecoder.Factory())
+                } else {
+                    add(GifDecoder.Factory())
+                }
                 add(VideoFrameDecoder.Factory())
             }
             .build()
@@ -94,6 +125,39 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
     var asked by rememberSaveable { mutableStateOf(false) }
 
     val data = vm.data
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val selection = vm.selection
+    val dialogs = remember { DialogController() }
+    val busy = remember { mutableStateOf(false) }
+
+    // Jembatan ke dialog izin sistem (hapus / pindah): dibuka lewat launcher, hasilnya ditunggu coroutine.
+    val pendingSender = remember { arrayOfNulls<CompletableDeferred<Boolean>>(1) }
+    val senderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        pendingSender[0]?.complete(result.resultCode == Activity.RESULT_OK)
+        pendingSender[0] = null
+    }
+    val actions = remember(context) {
+        MediaActions(context) { sender ->
+            val answer = CompletableDeferred<Boolean>()
+            pendingSender[0] = answer
+            senderLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            answer.await()
+        }
+    }
+    val barMode by remember {
+        derivedStateOf {
+            when {
+                selection.ids.isNotEmpty() -> BarMode.Media
+                selection.folders.isNotEmpty() -> BarMode.Folders
+                else -> BarMode.Tabs
+            }
+        }
+    }
+    // Pindah tab atau masuk/keluar folder: pilihan dibatalkan.
+    LaunchedEffect(vm.tab, vm.openFolder) { selection.clear() }
 
     val requestPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -177,16 +241,152 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
     BackHandler(enabled = vm.tab == GalleryTab.FOLDERS) {
         if (vm.openFolder != null) closeFolder() else vm.tab = GalleryTab.PHOTOS
     }
+    // Baru didaftarkan saat mode pilih aktif, jadi prioritasnya di atas tombol kembali folder.
+    if (barMode != BarMode.Tabs) BackHandler { selection.clear() }
+
+    fun selectedMedia(): List<MediaItem> = data.media.filter { it.id in selection.ids }
+
+    fun launchOp(block: suspend () -> Unit) {
+        if (busy.value) return
+        busy.value = true
+        scope.launch {
+            try {
+                block()
+            } finally {
+                busy.value = false
+            }
+        }
+    }
+
+    /** true kalau file sudah terhapus. Android 11+ sudah punya dialog konfirmasi sistem, jadi tidak digandakan. */
+    suspend fun deleteItems(items: List<MediaItem>, confirm: Pair<String, String>?): Boolean {
+        if (items.isEmpty()) return false
+        val ask = confirm ?: if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            (if (items.size == 1) "Hapus item ini?" else "Hapus ${items.size} item?") to
+                "File akan dihapus permanen dari perangkat."
+        } else {
+            null
+        }
+        if (ask != null && !dialogs.confirm(ask.first, ask.second, "Hapus", danger = true)) return false
+        return when (actions.delete(items)) {
+            OpResult.OK -> true
+            OpResult.CANCELLED -> false
+            OpResult.FAILED -> {
+                vm.toast("Gagal menghapus")
+                false
+            }
+        }
+    }
+
+    fun commitDeleted(items: List<MediaItem>) {
+        vm.removeLocal(items.mapTo(HashSet()) { it.id })
+        vm.toast(if (items.size == 1) "1 item dihapus" else "${items.size} item dihapus")
+    }
+
+    suspend fun moveItems(items: List<MediaItem>): Boolean {
+        if (items.isEmpty()) return false
+        val sources = items.mapTo(HashSet()) { it.folderPath }
+        val targets = data.folders.filter {
+            isRealFolder(it.path) && !(sources.size == 1 && it.path in sources)
+        }
+        val title = if (items.size == 1) "Pindahkan ke" else "Pindahkan ${items.size} item ke"
+        val dest = dialogs.pickFolder(title, targets) ?: return false
+        val destPath: String
+        val destName: String
+        when (dest) {
+            is Destination.Existing -> {
+                destPath = dest.folder.path
+                destName = dest.folder.name
+            }
+            is Destination.New -> {
+                // Folder baru dibuat di tempat yang boleh dipakai jenis filenya.
+                val base = when {
+                    items.all { it.kind == MediaKind.VIDEO } -> "Movies"
+                    items.none { it.kind == MediaKind.VIDEO } -> "Pictures"
+                    else -> "DCIM"
+                }
+                destPath = "${volumeRootOf(items.first().folderPath)}/$base/${dest.name}"
+                destName = dest.name
+            }
+        }
+        val rel = relativePathOf(destPath)
+        if (rel.isNullOrEmpty()) {
+            vm.toast("Folder tujuan tidak valid")
+            return false
+        }
+        val toMove = items.filter { it.folderPath != destPath }
+        if (toMove.isEmpty()) {
+            vm.toast("Item sudah ada di folder itu")
+            return false
+        }
+        return when (actions.move(toMove, rel)) {
+            OpResult.OK -> {
+                vm.moveLocal(toMove.mapTo(HashSet()) { it.id }, destPath)
+                vm.toast("${toMove.size} item dipindahkan ke $destName")
+                true
+            }
+            OpResult.CANCELLED -> false
+            OpResult.FAILED -> {
+                vm.toast("Gagal memindahkan. Folder tujuan mungkin tidak menerima jenis file ini.")
+                false
+            }
+        }
+    }
+
+    suspend fun renameFolder(target: MediaFolder) {
+        val newName = dialogs.rename("Ganti nama folder", target.name) ?: return
+        if (newName == target.name) return
+        val newPath = target.path.substringBeforeLast('/') + "/" + newName
+        if (relativePathOf(newPath).isNullOrEmpty()) {
+            vm.toast("Nama folder tidak valid")
+            return
+        }
+        if (data.folders.any { it.path.equals(newPath, ignoreCase = true) }) {
+            vm.toast("Sudah ada folder dengan nama itu")
+            return
+        }
+        when (actions.move(target.media, relativePathOf(newPath).orEmpty())) {
+            OpResult.OK -> {
+                vm.moveLocal(target.media.mapTo(HashSet()) { it.id }, newPath)
+                selection.clear()
+                vm.toast("Folder diganti nama jadi $newName")
+            }
+            OpResult.CANCELLED -> Unit
+            OpResult.FAILED -> vm.toast("Gagal mengganti nama folder")
+        }
+    }
+
+    suspend fun deleteFolders(folders: List<MediaFolder>) {
+        val items = folders.flatMap { it.media }
+        val title = if (folders.size == 1) "Hapus folder \"${folders[0].name}\"?" else "Hapus ${folders.size} folder?"
+        val text = "${items.size} item di dalamnya akan dihapus permanen dari perangkat."
+        if (deleteItems(items, title to text)) {
+            commitDeleted(items)
+            selection.clear()
+        }
+    }
 
     val open: (Int) -> Unit = { gridIndex ->
         // Tap di header tanggal diabaikan (mediaIndex = -1); tap saat animasi keluar folder juga.
         val mediaIndex = currentShown.mediaIndexAt(gridIndex)
         if (mediaIndex >= 0 && spread?.closing != true) {
-            vm.session = ViewerSession(
-                currentShown.media[mediaIndex].id,
-                mediaIndex,
-                currentGeometry.cellRect(gridIndex) ?: Rect.Zero,
-            )
+            if (selection.ids.isNotEmpty()) {
+                // Mode pilih: ketuk = pilih / batal pilih.
+                selection.toggle(currentShown.media[mediaIndex].id)
+            } else {
+                vm.session = ViewerSession(
+                    currentShown.media[mediaIndex].id,
+                    mediaIndex,
+                    currentGeometry.cellRect(gridIndex) ?: Rect.Zero,
+                )
+            }
+        }
+    }
+    val longPress: (Int) -> Unit = { gridIndex ->
+        val mediaIndex = currentShown.mediaIndexAt(gridIndex)
+        if (mediaIndex >= 0 && spread == null) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            selection.toggle(currentShown.media[mediaIndex].id)
         }
     }
     val refresh: () -> Unit = {
@@ -218,6 +418,10 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                         onOpen = open,
                         onRefresh = refresh,
                         onSelectMore = { requestPermission.launch(mediaPermissions()) },
+                        selection = selection,
+                        onLongPress = longPress,
+                        onSelectAll = { selection.setAll(data.media.map { it.id }) },
+                        onClearSelection = selection::clear,
                         title = "Gallery",
                         onBack = null,
                     )
@@ -234,6 +438,14 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                         },
                         onRetry = refresh,
                         bottomBar = {},
+                        selection = selection,
+                        onToggle = { selection.toggleFolder(it.path) },
+                        onLongPress = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            selection.toggleFolder(it.path)
+                        },
+                        onSelectAll = { selection.setAllFolders(data.folders.map { it.path }) },
+                        onClearSelection = selection::clear,
                     )
                 } else {
                     GalleryScreen(
@@ -248,6 +460,10 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                         onOpen = open,
                         onRefresh = refresh,
                         onSelectMore = { requestPermission.launch(mediaPermissions()) },
+                        selection = selection,
+                        onLongPress = longPress,
+                        onSelectAll = { selection.setAll(folderData.media.map { it.id }) },
+                        onClearSelection = selection::clear,
                         title = folder.name,
                         onBack = closeFolder,
                         spread = folderSpread,
@@ -260,16 +476,73 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                 }
             }
 
-            // Tab bar satu, diam di tempat; di bawah viewer.
+            // Bar bawah satu, diam di tempat; di bawah viewer. Saat multi-select, tab bar berganti jadi
+            // toolbar aksi (media: hapus, pindah, bagikan; folder: ganti nama, hapus) dengan animasi.
             CompositionLocalProvider(LocalBackdrop provides tabBackdrop) {
-                GalleryTabBar(
-                    selected = vm.tab,
-                    onSelect = { tab ->
-                        // Mengetuk tab Folder saat sudah di sana kembali ke daftar folder.
-                        if (tab == GalleryTab.FOLDERS && vm.tab == tab) closeFolder() else vm.tab = tab
-                    },
+                AnimatedContent(
+                    targetState = barMode,
                     modifier = Modifier.align(Alignment.BottomCenter),
-                )
+                    transitionSpec = {
+                        (
+                            fadeIn(tween(220)) +
+                                slideInVertically(tween(280)) { it / 2 } +
+                                scaleIn(tween(240), initialScale = 0.92f)
+                            ).togetherWith(
+                                fadeOut(tween(120)) + slideOutVertically(tween(200)) { it / 2 },
+                            ).using(SizeTransform(clip = false))
+                    },
+                    label = "bottomBar",
+                ) { mode ->
+                    when (mode) {
+                        BarMode.Tabs -> GalleryTabBar(
+                            selected = vm.tab,
+                            onSelect = { tab ->
+                                // Mengetuk tab Folder saat sudah di sana kembali ke daftar folder.
+                                if (tab == GalleryTab.FOLDERS && vm.tab == tab) closeFolder() else vm.tab = tab
+                            },
+                        )
+
+                        BarMode.Media -> ActionBar(
+                            listOf(
+                                BarAction(GIcon.Trash, "Hapus", danger = true) {
+                                    launchOp {
+                                        val items = selectedMedia()
+                                        if (deleteItems(items, null)) {
+                                            commitDeleted(items)
+                                            selection.clear()
+                                        }
+                                    }
+                                },
+                                BarAction(GIcon.Move, "Pindah") {
+                                    launchOp {
+                                        if (moveItems(selectedMedia())) selection.clear()
+                                    }
+                                },
+                                BarAction(GIcon.Share, "Bagikan") {
+                                    shareItems(context, selectedMedia())
+                                },
+                            ),
+                        )
+
+                        BarMode.Folders -> {
+                            val picked = data.folders.filter { it.path in selection.folders }
+                            ActionBar(
+                                listOf(
+                                    BarAction(
+                                        GIcon.Rename,
+                                        "Ganti nama",
+                                        enabled = picked.size == 1 && isRealFolder(picked[0].path),
+                                    ) {
+                                        launchOp { picked.singleOrNull()?.let { renameFolder(it) } }
+                                    },
+                                    BarAction(GIcon.Trash, "Hapus", danger = true) {
+                                        launchOp { deleteFolders(picked) }
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
             }
 
             val s = vm.session
@@ -289,8 +562,22 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                         vm.session = vm.session?.copy(mediaId = id, index = index)
                     },
                     onClosed = { vm.session = null },
+                    onDelete = { item -> deleteItems(listOf(item), null) },
+                    onDeleted = { item -> commitDeleted(listOf(item)) },
+                    onShare = { item -> shareItems(context, listOf(item)) },
+                    onWallpaper = { item -> setAsWallpaper(context, item) },
                 )
             }
+
+            // Dialog (konfirmasi, pilih folder tujuan, ganti nama) dan pesan singkat, di atas semuanya.
+            AppDialogHost(dialogs)
+            ToastHost(
+                message = vm.message,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .padding(bottom = 84.dp),
+            )
         }
     }
 }
