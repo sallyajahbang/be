@@ -1,5 +1,9 @@
 package com.sally.gallery
 
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -34,7 +38,9 @@ import androidx.compose.ui.unit.sp
 import com.sally.glass.glass
 import kotlinx.coroutines.delay
 
-/** Tombol putar/jeda dan progress bar berbentuk pil; blur hanya di belakang keduanya. */
+private val TrackHeight = 10.dp
+
+/** Tombol putar/jeda, waktu, dan progress bar; blur hanya di tombol dan latar track progress bar. */
 @Composable
 fun VideoControls(controller: VideoController, modifier: Modifier = Modifier) {
     val c = galleryColors
@@ -50,8 +56,12 @@ fun VideoControls(controller: VideoController, modifier: Modifier = Modifier) {
 
     val durationMs = controller.durationMs
     if (durationMs <= 0) return
-    val timeStyle = TextStyle(color = c.text, fontSize = 12.sp)
-    val pill = RoundedCornerShape(50)
+    // Tanpa panel di belakangnya, jadi waktu diberi bayangan supaya terbaca di video terang.
+    val timeStyle = TextStyle(
+        color = c.text,
+        fontSize = 12.sp,
+        shadow = Shadow(color = Color.Black, offset = Offset(0f, 1f), blurRadius = 6f),
+    )
 
     Row(
         modifier
@@ -70,9 +80,7 @@ fun VideoControls(controller: VideoController, modifier: Modifier = Modifier) {
         Row(
             Modifier
                 .weight(1f)
-                .height(40.dp)
-                .glass(pill, c.chip)
-                .padding(horizontal = 14.dp),
+                .height(40.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicText(formatDuration(shownMs.toLong()), style = timeStyle)
@@ -101,7 +109,7 @@ private fun SeekBar(
     val c = galleryColors
     val seek by rememberUpdatedState(onSeek)
     val end by rememberUpdatedState(onSeekEnd)
-    Canvas(
+    Box(
         modifier
             .height(40.dp)
             .pointerInput(Unit) {
@@ -124,13 +132,23 @@ private fun SeekBar(
                     }
                 }
             },
+        contentAlignment = Alignment.Center,
     ) {
-        val pad = 8.dp.toPx()
-        val y = size.height / 2f
-        val x = pad + (size.width - pad * 2f) * fraction.coerceIn(0f, 1f)
-        val line = 4.dp.toPx()
-        drawLine(c.chipPressed, Offset(pad, y), Offset(size.width - pad, y), line, StrokeCap.Round)
-        drawLine(c.accent, Offset(pad, y), Offset(x, y), line, StrokeCap.Round)
-        drawCircle(c.accent, 7.dp.toPx(), Offset(x, y))
+        // Latar track: satu-satunya bagian progress bar yang diblur.
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp - TrackHeight / 2)
+                .height(TrackHeight)
+                .glass(RoundedCornerShape(50), c.chipPressed),
+        )
+        Canvas(Modifier.fillMaxSize()) {
+            val pad = 8.dp.toPx()
+            val y = size.height / 2f
+            val x = pad + (size.width - pad * 2f) * fraction.coerceIn(0f, 1f)
+            val line = TrackHeight.toPx()
+            drawLine(c.accent, Offset(pad, y), Offset(x, y), line, StrokeCap.Round)
+            drawCircle(c.accent, 9.dp.toPx(), Offset(x, y))
+        }
     }
 }
