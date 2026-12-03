@@ -75,7 +75,7 @@ internal fun SoftwareBlurEffect(state: BackdropState, blurRadius: Dp) {
     }
 
     LaunchedEffect(state, capture, density, direction) {
-        val radius = with(density) { (blurRadius.toPx() / DOWNSCALE / 2f).roundToInt() }.coerceAtLeast(2)
+        val radius = with(density) { (blurRadius.toPx() / DOWNSCALE / 2f).roundToInt() }.coerceAtLeast(1)
         var previous: Bitmap? = null
         for (signal in dirty) {
             if (state.consumers == 0 || state.paused) continue

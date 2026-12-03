@@ -75,12 +75,15 @@ class BackdropState internal constructor(internal val layer: GraphicsLayer) {
     }
 }
 
+/** Kekuatan blur bawaan. Makin kecil makin tipis; ubah di sini untuk semua elemen kaca. */
+val GlassBlur: Dp = 5.dp
+
 private val hasRenderEffect: Boolean
     get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
 /** [softwareBlurRadius] dipakai di Android 11 ke bawah (satu radius untuk semua elemen). */
 @Composable
-fun rememberBackdropState(softwareBlurRadius: Dp = 18.dp): BackdropState {
+fun rememberBackdropState(softwareBlurRadius: Dp = GlassBlur): BackdropState {
     val layer = rememberGraphicsLayer()
     val state = remember(layer) { BackdropState(layer) }
     if (!hasRenderEffect) SoftwareBlurEffect(state, softwareBlurRadius)
@@ -112,7 +115,7 @@ fun Modifier.backdropSource(state: BackdropState): Modifier = this
 fun Modifier.glass(
     shape: Shape,
     tint: Color,
-    blurRadius: Dp = 18.dp,
+    blurRadius: Dp = GlassBlur,
     backdrop: BackdropState? = LocalBackdrop.current,
 ): Modifier {
     val blurred = rememberGraphicsLayer()
