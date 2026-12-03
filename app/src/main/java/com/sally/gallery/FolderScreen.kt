@@ -1,5 +1,10 @@
 package com.sally.gallery
 
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,13 +23,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,7 +45,7 @@ fun FolderScreen(
     loading: Boolean,
     error: String?,
     gridState: LazyGridState,
-    onOpen: (MediaFolder) -> Unit,
+    onOpen: (MediaFolder, Rect) -> Unit,
     onRetry: () -> Unit,
     bottomBar: @Composable BoxScope.() -> Unit,
 ) {
@@ -81,7 +84,7 @@ fun FolderScreen(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(folders, key = { it.path }) { folder ->
-                        FolderCell(folder, onClick = { onOpen(folder) })
+                        FolderCell(folder, onClick = { cover -> onOpen(folder, cover) })
                     }
                 }
             }
@@ -99,12 +102,14 @@ fun FolderScreen(
 }
 
 @Composable
-private fun FolderCell(folder: MediaFolder, onClick: () -> Unit) {
+private fun FolderCell(folder: MediaFolder, onClick: (cover: Rect) -> Unit) {
     val c = galleryColors
-    Column(Modifier.clickable(onClick = onClick, indication = null, interactionSource = null)) {
-        Box(Modifier.clip(RoundedCornerShape(12.dp))) {
-            Thumb(folder.media.first())
-        }
+    val cover = remember { CoverBounds() }
+    Column(Modifier.clickable(onClick = { onClick(cover.rect) }, indication = null, interactionSource = null)) {
+        FolderStack(
+            folder.media,
+            Modifier.onGloballyPositioned { cover.rect = Rect(it.positionInRoot(), it.size.toSize()) },
+        )
         BasicText(
             text = folder.name,
             maxLines = 1,
@@ -118,4 +123,9 @@ private fun FolderCell(folder: MediaFolder, onClick: () -> Unit) {
             style = TextStyle(color = c.textMuted, fontSize = 11.sp),
         )
     }
+}
+
+/** Posisi sampul di layar; bukan state karena hanya dibaca saat diketuk. */
+private class CoverBounds {
+    var rect: Rect = Rect.Zero
 }

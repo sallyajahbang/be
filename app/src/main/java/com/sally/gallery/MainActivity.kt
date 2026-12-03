@@ -129,11 +129,16 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
         folder?.let { buildGalleryData(it.media, withFolders = false) } ?: GalleryData.Empty
     }
     val folderListState = rememberLazyGridState()
+    // Hanya untuk transisi masuk folder; sengaja tidak disimpan saat rotasi.
+    var spread by remember { mutableStateOf<FolderSpread?>(null) }
     // Tiap folder punya posisi scroll sendiri, mulai dari atas.
     val folderGridState = key(vm.openFolder) { rememberLazyGridState() }
     val folderGeometry = remember(folderGridState) { GridGeometry(folderGridState) }
 
     val inFolder = vm.tab == GalleryTab.FOLDERS && folder != null
+    LaunchedEffect(inFolder) {
+        if (!inFolder) spread = null
+    }
     val shown = if (inFolder) folderData else data
     val shownGeometry = if (inFolder) folderGeometry else geometry
     val currentShown by rememberUpdatedState(shown)
@@ -183,7 +188,10 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                     loading = vm.loading,
                     error = vm.error,
                     gridState = folderListState,
-                    onOpen = { vm.openFolder = it.path },
+                    onOpen = { opened, cover ->
+                        spread = FolderSpread(opened.path, cover)
+                        vm.openFolder = opened.path
+                    },
                     onRetry = refresh,
                     bottomBar = tabBar,
                 )
@@ -204,6 +212,8 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                         onSelectMore = { requestPermission.launch(mediaPermissions()) },
                         title = if (inFolder) folder?.name.orEmpty() else "Gallery",
                         onBack = if (inFolder) ({ vm.openFolder = null }) else null,
+                        spread = spread?.takeIf { inFolder && it.folderPath == vm.openFolder },
+                        onSpreadDone = { spread = null },
                         bottomBar = tabBar,
                     )
                 }

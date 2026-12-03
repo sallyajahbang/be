@@ -1,5 +1,6 @@
 package com.sally.gallery
 
+import android.content.Context
 import android.app.Application
 import android.database.ContentObserver
 import android.os.Handler
@@ -21,6 +22,10 @@ import kotlinx.coroutines.withContext
 /** Jeda untuk menggabungkan banyak notifikasi MediaStore menjadi satu kali muat ulang. */
 private const val RELOAD_DEBOUNCE_MS = 400L
 
+private const val PREFS_NAME = "gallery_prefs"
+private const val KEY_TAB = "last_tab"
+private const val KEY_FOLDER = "last_folder"
+
 /** Media yang sedang dibuka di viewer + posisi sel grid-nya sebagai titik awal animasi. */
 data class ViewerSession(val mediaId: Long, val index: Int, val startRect: Rect)
 
@@ -37,9 +42,27 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
         private set
     var session by mutableStateOf<ViewerSession?>(null)
-    var tab by mutableStateOf(GalleryTab.PHOTOS)
+    // Tab dan folder terakhir disimpan, jadi tetap sama setelah app ditutup.
+    private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private var tabState by mutableStateOf(
+        GalleryTab.entries.firstOrNull { it.name == prefs.getString(KEY_TAB, null) } ?: GalleryTab.PHOTOS,
+    )
+    private var folderState by mutableStateOf(prefs.getString(KEY_FOLDER, null))
+
+    var tab: GalleryTab
+        get() = tabState
+        set(value) {
+            tabState = value
+            prefs.edit().putString(KEY_TAB, value.name).apply()
+        }
+
     /** Path folder yang sedang dibuka di tab Folder; null = daftar folder. */
-    var openFolder by mutableStateOf<String?>(null)
+    var openFolder: String?
+        get() = folderState
+        set(value) {
+            folderState = value
+            prefs.edit().putString(KEY_FOLDER, value).apply()
+        }
 
     private val requests = Channel<Unit>(Channel.CONFLATED)
 

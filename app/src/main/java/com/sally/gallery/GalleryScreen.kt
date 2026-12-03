@@ -1,5 +1,9 @@
 package com.sally.gallery
 
+import androidx.compose.ui.zIndex
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.BoxScope
@@ -61,6 +65,8 @@ import kotlinx.coroutines.delay
 
 /** Jeda sebelum thumbnail yang belum ada di cache mulai di-decode. Item yang keburu lewat dari layar dibatalkan. */
 private const val DECODE_DELAY_MS = 100L
+
+private const val SPREAD_MS = 650
 
 /**
  * Menghitung posisi sel grid di koordinat layar (root), untuk animasi transisi.
@@ -141,6 +147,8 @@ fun GalleryScreen(
     title: String = "Gallery",
     onBack: (() -> Unit)? = null,
     bottomBar: @Composable BoxScope.() -> Unit = {},
+    spread: FolderSpread? = null,
+    onSpreadDone: () -> Unit = {},
 ) {
     val c = galleryColors
     val currentOnOpen by rememberUpdatedState(onOpen)
@@ -157,6 +165,14 @@ fun GalleryScreen(
     }
 
     val backdrop = rememberBackdropState()
+    val currentOnSpreadDone by rememberUpdatedState(onSpreadDone)
+
+    LaunchedEffect(spread) {
+        if (spread != null) {
+            spread.progress.animateTo(1f, tween(SPREAD_MS, easing = LinearEasing))
+            currentOnSpreadDone()
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         // Sumber blur untuk tombol di toolbar.
@@ -214,8 +230,21 @@ fun GalleryScreen(
                         contentType = { index -> entries[index].type },
                     ) { index ->
                         when (val entry = entries[index]) {
-                            is GalleryEntry.Header -> DateHeader(entry.label, metrics)
-                            is GalleryEntry.Media -> Thumb(entry.item)
+                            is GalleryEntry.Header -> Box(spread?.fadeModifier() ?: Modifier) {
+                                DateHeader(entry.label, metrics)
+                            }
+                            is GalleryEntry.Media -> Box(
+                                if (spread == null) {
+                                    Modifier
+                                } else {
+                                    // Foto yang lebih depan di sampul tetap di atas selama menyebar.
+                                    Modifier
+                                        .zIndex(-entry.mediaIndex.toFloat())
+                                        .then(spread.cellModifier(entry.mediaIndex, index, gridState, geometry))
+                                },
+                            ) {
+                                Thumb(entry.item)
+                            }
                             is GalleryEntry.Inset -> Spacer(
                                 Modifier.height(if (entry.bottom) bottomInsetDp else topInsetDp),
                             )
@@ -314,7 +343,7 @@ private fun DateHeader(label: String, metrics: UiMetrics) {
 }
 
 @Composable
-fun Thumb(item: MediaItem) {
+fun Thumb(item: MediaItem, showBadge: Boolean = true) {
     val c = galleryColors
     val context = LocalContext.current
 
@@ -353,7 +382,7 @@ fun Thumb(item: MediaItem) {
             ThumbState.Loading -> Unit
         }
 
-        if (state !is ThumbState.Loading) {
+        if (showBadge && state !is ThumbState.Loading) {
             val duration = (state as? ThumbState.Ready)?.durationMs ?: 0L
             MediaBadge(kind = item.kind, durationMs = duration)
         }
