@@ -67,6 +67,7 @@ import kotlinx.coroutines.delay
 private const val DECODE_DELAY_MS = 100L
 
 private const val SPREAD_MS = 650
+private const val COLLAPSE_MS = 420
 
 /**
  * Menghitung posisi sel grid di koordinat layar (root), untuk animasi transisi.
@@ -169,7 +170,11 @@ fun GalleryScreen(
 
     LaunchedEffect(spread) {
         if (spread != null) {
-            spread.progress.animateTo(1f, tween(SPREAD_MS, easing = LinearEasing))
+            if (spread.closing) {
+                spread.progress.animateTo(0f, tween(COLLAPSE_MS, easing = LinearEasing))
+            } else {
+                spread.progress.animateTo(1f, tween(SPREAD_MS, easing = LinearEasing))
+            }
             currentOnSpreadDone()
         }
     }

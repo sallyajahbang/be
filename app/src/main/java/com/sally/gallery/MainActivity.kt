@@ -1,5 +1,13 @@
 package com.sally.gallery
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.key
@@ -35,6 +43,8 @@ import coil.decode.VideoFrameDecoder
 private const val PREFS_NAME = "gallery_prefs"
 private const val KEY_INDEX = "grid_index_v3"
 private const val KEY_OFFSET = "grid_offset_v3"
+
+private val TabEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 class MainActivity : ComponentActivity() {
     private val viewModel: GalleryViewModel by viewModels()
@@ -139,20 +149,37 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
     LaunchedEffect(inFolder) {
         if (!inFolder) spread = null
     }
+    val folderSpread = spread?.takeIf { it.folderPath == vm.openFolder }
+    // Posisi sampul saat folder dibuka: tujuan animasi keluar. Hilang saat rotasi (keluar tanpa animasi).
+    var folderOrigin by remember { mutableStateOf<Rect?>(null) }
     val shown = if (inFolder) folderData else data
     val shownGeometry = if (inFolder) folderGeometry else geometry
     val currentShown by rememberUpdatedState(shown)
     val currentGeometry by rememberUpdatedState(shownGeometry)
 
+    // Keluar folder: foto menyusut kembali ke sampul, baru setelah itu kembali ke daftar folder.
+    val closeFolder: () -> Unit = {
+        val path = vm.openFolder
+        val origin = folderOrigin
+        val running = spread
+        if (path != null && running?.closing != true) {
+            if (origin != null) {
+                spread = FolderSpread(path, origin, closing = true, initial = running?.progress?.value ?: 1f)
+            } else {
+                vm.openFolder = null
+            }
+        }
+    }
+
     // Didaftarkan sebelum viewer, jadi tombol kembali di viewer tetap diproses lebih dulu.
     BackHandler(enabled = vm.tab == GalleryTab.FOLDERS) {
-        if (vm.openFolder != null) vm.openFolder = null else vm.tab = GalleryTab.PHOTOS
+        if (vm.openFolder != null) closeFolder() else vm.tab = GalleryTab.PHOTOS
     }
 
     val open: (Int) -> Unit = { gridIndex ->
-        // Tap di header tanggal diabaikan (mediaIndex = -1).
+        // Tap di header tanggal diabaikan (mediaIndex = -1); tap saat animasi keluar folder juga.
         val mediaIndex = currentShown.mediaIndexAt(gridIndex)
-        if (mediaIndex >= 0) {
+        if (mediaIndex >= 0 && spread?.closing != true) {
             vm.session = ViewerSession(
                 currentShown.media[mediaIndex].id,
                 mediaIndex,
@@ -169,8 +196,7 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
             selected = vm.tab,
             onSelect = { tab ->
                 // Mengetuk tab Folder saat sudah di sana kembali ke daftar folder.
-                if (tab == GalleryTab.FOLDERS && vm.tab == tab) vm.openFolder = null
-                vm.tab = tab
+                if (tab == GalleryTab.FOLDERS && vm.tab == tab) closeFolder() else vm.tab = tab
             },
             modifier = Modifier.align(Alignment.BottomCenter),
         )
@@ -182,38 +208,74 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                 onRequest = { requestPermission.launch(mediaPermissions()) },
             )
         } else {
-            if (vm.tab == GalleryTab.FOLDERS && folder == null) {
-                FolderScreen(
-                    folders = data.folders,
-                    loading = vm.loading,
-                    error = vm.error,
-                    gridState = folderListState,
-                    onOpen = { opened, cover ->
-                        spread = FolderSpread(opened.path, cover)
-                        vm.openFolder = opened.path
-                    },
-                    onRetry = refresh,
-                    bottomBar = tabBar,
-                )
-            } else {
-                // key: grid semua foto dan grid folder tidak saling memakai ulang state.
-                key(inFolder) {
+            // Pindah tab: geser sedikit + pudar. Masuk/keluar folder diatur animasi FolderSpread, bukan di sini.
+            AnimatedContent(
+                targetState = vm.tab,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    (
+                        fadeIn(tween(220, delayMillis = 60)) +
+                            slideInHorizontally(tween(280, easing = TabEasing)) { it / 8 * dir }
+                        ) togetherWith (
+                        fadeOut(tween(110)) +
+                            slideOutHorizontally(tween(280, easing = TabEasing)) { -it / 8 * dir }
+                        )
+                },
+                label = "tab",
+            ) { tab ->
+                if (tab == GalleryTab.PHOTOS) {
                     GalleryScreen(
-                        data = shown,
+                        data = data,
                         loading = vm.loading,
                         error = vm.error,
                         partialAccess = vm.access == MediaAccess.PARTIAL,
                         rawMissing = vm.rawMissing,
                         onRawAccess = { openRawAccessSettings(context) },
-                        gridState = if (inFolder) folderGridState else gridState,
-                        geometry = shownGeometry,
+                        gridState = gridState,
+                        geometry = geometry,
                         onOpen = open,
                         onRefresh = refresh,
                         onSelectMore = { requestPermission.launch(mediaPermissions()) },
-                        title = if (inFolder) folder?.name.orEmpty() else "Gallery",
-                        onBack = if (inFolder) ({ vm.openFolder = null }) else null,
-                        spread = spread?.takeIf { inFolder && it.folderPath == vm.openFolder },
-                        onSpreadDone = { spread = null },
+                        title = "Gallery",
+                        onBack = null,
+                        bottomBar = tabBar,
+                    )
+                } else if (folder == null) {
+                    FolderScreen(
+                        folders = data.folders,
+                        loading = vm.loading,
+                        error = vm.error,
+                        gridState = folderListState,
+                        onOpen = { opened, cover ->
+                            spread = FolderSpread(opened.path, cover)
+                            folderOrigin = cover
+                            vm.openFolder = opened.path
+                        },
+                        onRetry = refresh,
+                        bottomBar = tabBar,
+                    )
+                } else {
+                    GalleryScreen(
+                        data = folderData,
+                        loading = vm.loading,
+                        error = vm.error,
+                        partialAccess = vm.access == MediaAccess.PARTIAL,
+                        rawMissing = vm.rawMissing,
+                        onRawAccess = { openRawAccessSettings(context) },
+                        gridState = folderGridState,
+                        geometry = folderGeometry,
+                        onOpen = open,
+                        onRefresh = refresh,
+                        onSelectMore = { requestPermission.launch(mediaPermissions()) },
+                        title = folder.name,
+                        onBack = closeFolder,
+                        spread = folderSpread,
+                        onSpreadDone = {
+                            // Animasi keluar selesai: baru sekarang benar-benar kembali ke daftar folder.
+                            if (spread?.closing == true) vm.openFolder = null
+                            spread = null
+                        },
                         bottomBar = tabBar,
                     )
                 }

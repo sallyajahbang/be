@@ -106,8 +106,8 @@ private fun FolderCell(folder: MediaFolder, onClick: (cover: Rect) -> Unit) {
     val c = galleryColors
     val cover = remember { CoverBounds() }
     Column(Modifier.clickable(onClick = { onClick(cover.rect) }, indication = null, interactionSource = null)) {
-        FolderStack(
-            folder.media,
+        FolderCover(
+            folder.media.first(),
             Modifier.onGloballyPositioned { cover.rect = Rect(it.positionInRoot(), it.size.toSize()) },
         )
         BasicText(
