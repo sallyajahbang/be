@@ -37,17 +37,23 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -76,6 +82,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
@@ -171,6 +180,7 @@ fun ViewerScreen(
     startRect: Rect,
     loader: ImageLoader,
     resolveCellRect: suspend (Int) -> Rect?,
+    onPageChanged: (index: Int, mediaId: Long) -> Unit,
     onClosed: () -> Unit,
 ) {
     val c = galleryColors
@@ -179,23 +189,37 @@ fun ViewerScreen(
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { items.size })
     val transform = remember { PageTransform() }
 
+    // Saveable: setelah rotasi viewer langsung tampil, animasi buka tidak diulang.
+    var opened by rememberSaveable { mutableStateOf(false) }
     // 0 = posisi sel grid, 1 = ukuran layar penuh.
-    val progress = remember { Animatable(0f) }
+    val progress = remember { Animatable(if (opened) 1f else 0f) }
     var cellRect by remember { mutableStateOf(startRect) }
     // Rect akhir animasi buka / rect awal animasi tutup. null = gambar "fit" di layar.
     var fullRect by remember { mutableStateOf<Rect?>(null) }
-    var pagerVisible by remember { mutableStateOf(false) }
+    var pagerVisible by remember { mutableStateOf(opened) }
     var closing by remember { mutableStateOf(false) }
-    var barsVisible by remember { mutableStateOf(true) }
+    var barsVisible by rememberSaveable { mutableStateOf(true) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(OPEN_MS, easing = OpenEasing))
-        pagerVisible = true
+        if (!opened) {
+            progress.animateTo(1f, tween(OPEN_MS, easing = OpenEasing))
+            pagerVisible = true
+            opened = true
+        }
     }
 
-    // Pindah halaman: zoom/geser kembali normal.
-    LaunchedEffect(pagerState.currentPage) { transform.reset() }
+    val currentItems by rememberUpdatedState(items)
+    val currentOnPageChanged by rememberUpdatedState(onPageChanged)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.currentPage }.collect { page ->
+            currentItems.getOrNull(page)?.let { currentOnPageChanged(page, it.id) }
+        }
+    }
+
+    // Pindah ke media lain: zoom/geser kembali normal.
+    val currentId = items[pagerState.currentPage.coerceIn(0, items.lastIndex)].id
+    LaunchedEffect(currentId) { transform.reset() }
 
     val startClose: () -> Unit = {
         if (!closing) {
@@ -286,6 +310,8 @@ fun ViewerScreen(
         // Pager sudah dikomposisi sejak awal (gambar mulai dimuat), tapi baru terlihat setelah animasi buka selesai.
         HorizontalPager(
             state = pagerState,
+            // Key per media: halaman yang dilihat tidak bergeser saat ada media baru/terhapus.
+            key = { page -> items.getOrNull(page)?.id ?: -page.toLong() - 1 },
             userScrollEnabled = pagerVisible && swipeEnabled,
             modifier = Modifier
                 .fillMaxSize()
@@ -669,15 +695,27 @@ private fun ImagePage(item: MediaItem, loader: ImageLoader) {
     }
 }
 
+/** Posisi dan status putar satu video. */
+private class Playback(position: MutableIntState, playing: MutableState<Boolean>) {
+    var positionMs by position
+    var playWhenReady by playing
+}
+
 @Composable
 private fun VideoPage(item: MediaItem, active: Boolean, controlsVisible: Boolean) {
     // Thumbnail menutupi video sampai frame pertama benar-benar tampil (tanpa kedip hitam).
     var rendered by remember(item.uri, active) { mutableStateOf(false) }
 
+    // Disimpan di level halaman: VideoPlayer dilepas saat halaman tidak aktif.
+    val positionMs = rememberSaveable(item.id) { mutableIntStateOf(0) }
+    val playWhenReady = rememberSaveable(item.id) { mutableStateOf(true) }
+    val playback = remember(item.id) { Playback(positionMs, playWhenReady) }
+
     Box(Modifier.fillMaxSize()) {
         if (active) {
             VideoPlayer(
                 uri = item.uri,
+                playback = playback,
                 controlsVisible = controlsVisible,
                 onRendered = { rendered = true },
             )
@@ -702,9 +740,45 @@ private fun VideoPage(item: MediaItem, active: Boolean, controlsVisible: Boolean
 }
 
 @Composable
-private fun VideoPlayer(uri: Uri, controlsVisible: Boolean, onRendered: () -> Unit) {
+private fun VideoPlayer(
+    uri: Uri,
+    playback: Playback,
+    controlsVisible: Boolean,
+    onRendered: () -> Unit,
+) {
     val controls by rememberUpdatedState(controlsVisible)
     val rendered by rememberUpdatedState(onRendered)
+
+    var player by remember { mutableStateOf<VideoView?>(null) }
+
+    fun savePosition(view: VideoView) {
+        // duration <= 0 berarti player belum siap / sudah dilepas; jangan timpa posisi tersimpan.
+        if (view.duration > 0) {
+            playback.positionMs = view.currentPosition
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, player) {
+        val view = player
+        var paused = false
+        val observer = LifecycleEventObserver { _, event ->
+            if (view == null) return@LifecycleEventObserver
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                if (view.duration > 0) {
+                    playback.playWhenReady = view.isPlaying
+                    savePosition(view)
+                    view.pause()
+                    paused = true
+                }
+            } else if (event == Lifecycle.Event.ON_RESUME && paused) {
+                paused = false
+                if (playback.playWhenReady) view.start()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     AndroidView(
         modifier = Modifier.fillMaxSize(),
@@ -719,14 +793,21 @@ private fun VideoPlayer(uri: Uri, controlsVisible: Boolean, onRendered: () -> Un
                     if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) rendered()
                     true
                 }
+                // Dipanggil lagi setiap surface dibuat ulang (kembali dari background).
                 setOnPreparedListener { mp ->
                     mp.isLooping = false
-                    start()
+                    if (playback.positionMs > 0) seekTo(playback.positionMs)
+                    if (playback.playWhenReady) start()
                     if (controls) mc.show(0)
                     // Cadangan kalau perangkat tidak mengirim event RENDERING_START.
                     postDelayed({ rendered() }, 700)
                 }
+                setOnCompletionListener {
+                    playback.positionMs = 0
+                    playback.playWhenReady = false
+                }
                 requestFocus()
+                player = this
             }
         },
         update = { view ->
@@ -736,8 +817,10 @@ private fun VideoPlayer(uri: Uri, controlsVisible: Boolean, onRendered: () -> Un
             }
         },
         onRelease = { view ->
+            savePosition(view)
             (view.tag as? MediaController)?.hide()
             view.stopPlayback()
+            player = null
         },
     )
 }

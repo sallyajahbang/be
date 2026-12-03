@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
@@ -45,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -120,10 +122,13 @@ fun PermissionScreen(onRequest: () -> Unit) {
 fun GalleryScreen(
     data: GalleryData,
     loading: Boolean,
+    error: String?,
+    partialAccess: Boolean,
     gridState: LazyGridState,
     geometry: GridGeometry,
     onOpen: (Int) -> Unit,
     onRefresh: () -> Unit,
+    onSelectMore: () -> Unit,
 ) {
     val c = galleryColors
     val currentOnOpen by rememberUpdatedState(onOpen)
@@ -141,10 +146,23 @@ fun GalleryScreen(
     Box(Modifier.fillMaxSize()) {
         if (data.media.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                BasicText(
-                    text = if (loading) "Memuat…" else "Tidak ada media",
-                    style = TextStyle(color = c.textMuted, fontSize = 15.sp),
-                )
+                Column(
+                    Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    BasicText(
+                        text = when {
+                            loading -> "Memuat…"
+                            error != null -> "Gagal memuat media\n$error"
+                            else -> "Tidak ada media"
+                        },
+                        style = TextStyle(color = c.textMuted, fontSize = 15.sp, textAlign = TextAlign.Center),
+                    )
+                    if (!loading && error != null) {
+                        Spacer(Modifier.height(16.dp))
+                        GButton(text = "Coba lagi", onClick = onRefresh)
+                    }
+                }
             }
         } else {
             LazyVerticalGrid(
@@ -191,7 +209,10 @@ fun GalleryScreen(
         Toolbar(
             count = data.media.size,
             loading = loading,
+            failed = error != null,
+            partialAccess = partialAccess,
             onRefresh = onRefresh,
+            onSelectMore = onSelectMore,
             modifier = Modifier.align(Alignment.TopStart),
         )
     }
@@ -202,7 +223,10 @@ fun GalleryScreen(
 private fun Toolbar(
     count: Int,
     loading: Boolean,
+    failed: Boolean,
+    partialAccess: Boolean,
     onRefresh: () -> Unit,
+    onSelectMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = galleryColors
@@ -228,9 +252,18 @@ private fun Toolbar(
                     style = TextStyle(color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold),
                 )
                 BasicText(
-                    text = if (loading) "Memuat…" else "$count item",
+                    text = when {
+                        loading -> "Memuat…"
+                        failed -> "Gagal memuat ulang"
+                        partialAccess -> "$count item · akses sebagian"
+                        else -> "$count item"
+                    },
                     style = TextStyle(color = c.textMuted, fontSize = 12.sp),
                 )
+            }
+            if (partialAccess) {
+                GButton(text = "Pilih foto", onClick = onSelectMore)
+                Spacer(Modifier.width(8.dp))
             }
             GIconButton(icon = GIcon.Refresh, onClick = onRefresh, enabled = !loading)
         }

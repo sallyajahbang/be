@@ -73,7 +73,9 @@ object MediaRepository {
             ).toTypedArray()
 
         val result = mutableListOf<MediaItem>()
-        context.contentResolver.query(collection, projection, selection, args, "$addedCol DESC")?.use { cursor ->
+        val cursorOrNull = context.contentResolver.query(collection, projection, selection, args, "$addedCol DESC")
+            ?: error("MediaStore tidak merespons")
+        cursorOrNull.use { cursor ->
             val idIdx = cursor.getColumnIndexOrThrow(idCol)
             val nameIdx = cursor.getColumnIndexOrThrow(nameCol)
             val mimeIdx = cursor.getColumnIndexOrThrow(mimeCol)
