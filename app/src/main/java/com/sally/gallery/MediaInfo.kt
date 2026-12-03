@@ -147,7 +147,7 @@ private fun imageInfo(context: Context, item: MediaItem, rows: MutableList<InfoR
             if (exposure < 1.0) "1/${(1.0 / exposure).roundToInt()} dtk" else String.format(IdLocale, "%.1f dtk", exposure),
         )
     }
-    exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)?.takeIf { it.isNotBlank() }
+    exif.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS)?.takeIf { it.isNotBlank() }
         ?.let { rows += InfoRow("ISO", it) }
 
     val focal = exif.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0.0)
