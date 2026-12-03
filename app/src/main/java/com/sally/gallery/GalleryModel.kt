@@ -23,7 +23,13 @@ sealed class GalleryEntry(val key: String, val type: Int) {
  * Index grid != index media, jadi ada pemetaan di kedua arah.
  */
 /** Satu folder berisi media. [media] urut terbaru dulu, jadi item pertama dipakai sebagai sampul. */
-class MediaFolder(val path: String, val name: String, val media: List<MediaItem>)
+class MediaFolder(
+    val path: String,
+    val name: String,
+    val media: List<MediaItem>,
+    /** Grid isi folder; dibangun di background saat memuat, bukan di main thread saat folder dibuka. */
+    val gallery: GalleryData,
+)
 
 private val INTERNAL_ROOT = Regex("^/storage/emulated/\\d+$")
 
@@ -36,7 +42,9 @@ private fun folderName(path: String): String = when {
 /** Semua folder, urut berdasarkan nama. Folder bernama sama di lokasi berbeda tetap terpisah. */
 private fun buildFolders(media: List<MediaItem>): List<MediaFolder> =
     media.groupBy { it.folderPath }
-        .map { (path, items) -> MediaFolder(path, folderName(path), items) }
+        .map { (path, items) ->
+            MediaFolder(path, folderName(path), items, buildGalleryData(items, withFolders = false))
+        }
         .sortedWith(
             compareBy<MediaFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.path },
         )

@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
@@ -180,6 +181,12 @@ fun GalleryScreen(
     }
 
     val backdrop = rememberBackdropState()
+    // Selama animasi folder, isi di belakang tombol toolbar berubah terus; blur software dibekukan.
+    val spreading = spread != null
+    DisposableEffect(spreading) {
+        if (spreading) backdrop.pause()
+        onDispose { if (spreading) backdrop.resume() }
+    }
     val currentOnSpreadDone by rememberUpdatedState(onSpreadDone)
 
     LaunchedEffect(spread) {

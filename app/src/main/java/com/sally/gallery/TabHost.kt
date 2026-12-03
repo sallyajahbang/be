@@ -17,6 +17,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import com.sally.glass.BackdropState
 
 private const val TAB_MS = 320
 private const val SLIDE_FRACTION = 0.12f
@@ -31,6 +32,7 @@ private val TabEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 fun TabHost(
     target: GalleryTab,
     modifier: Modifier = Modifier,
+    backdrop: BackdropState? = null,
     content: @Composable (GalleryTab) -> Unit,
 ) {
     var current by remember { mutableStateOf(target) }
@@ -39,15 +41,21 @@ fun TabHost(
 
     LaunchedEffect(target) {
         if (target != current) {
-            outgoing = current
-            current = target
-            progress.snapTo(0f)
-            // Komposisi pertama layar baru berat. Tunggu dua frame (layar baru masih transparan)
-            // supaya awal animasi tidak terpotong dan loncat.
-            withFrameNanos { }
-            withFrameNanos { }
-            progress.animateTo(1f, tween(TAB_MS, easing = LinearEasing))
-            outgoing = null
+            // Isi di belakang tab bar berubah total selama animasi; blur software dibekukan dulu.
+            backdrop?.pause()
+            try {
+                outgoing = current
+                current = target
+                progress.snapTo(0f)
+                // Komposisi pertama layar baru berat. Tunggu dua frame (layar baru masih transparan)
+                // supaya awal animasi tidak terpotong dan loncat.
+                withFrameNanos { }
+                withFrameNanos { }
+                progress.animateTo(1f, tween(TAB_MS, easing = LinearEasing))
+                outgoing = null
+            } finally {
+                backdrop?.resume()
+            }
         }
     }
 

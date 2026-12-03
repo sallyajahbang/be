@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -49,17 +48,27 @@ interface BackdropSurface {
     fun capture(width: Int, height: Int): Bitmap?
 }
 
-/** Blur realtime untuk Android 11 ke bawah. Hanya bekerja selama ada elemen [glass] yang tampil. */
+/** Isi BackdropSurface (misalnya frame video) yang digambar di atas rekaman backdrop. */
+private class Overlay(val bitmap: Bitmap, val target: RectF)
+
+/** Hasil pengambilan di main thread; pemrosesan beratnya dikerjakan di thread lain. */
+private class Capture(val base: Bitmap, val overlays: List<Overlay>)
+
+/**
+ * Blur realtime untuk Android 11 ke bawah. Hanya bekerja selama ada elemen [glass] yang tampil
+ * dan tidak sedang [BackdropState.pause]. Di main thread hanya merekam dan mengambil frame;
+ * salin bitmap dari GPU, menggabung overlay, dan blur dikerjakan di Dispatchers.Default.
+ */
 @Composable
 internal fun SoftwareBlurEffect(state: BackdropState, blurRadius: Dp) {
     val view = LocalView.current
     val capture = rememberGraphicsLayer()
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
-    val dirty = remember { Channel<Unit>(Channel.CONFLATED) }
+    val dirty = state.dirty
 
     // Setiap window digambar ulang (scroll, animasi, frame video), backdrop mungkin berubah.
-    DisposableEffect(view) {
+    DisposableEffect(view, dirty) {
         val listener = ViewTreeObserver.OnDrawListener { dirty.trySend(Unit) }
         view.viewTreeObserver.addOnDrawListener(listener)
         onDispose { view.viewTreeObserver.removeOnDrawListener(listener) }
@@ -69,15 +78,27 @@ internal fun SoftwareBlurEffect(state: BackdropState, blurRadius: Dp) {
         val radius = with(density) { (blurRadius.toPx() / DOWNSCALE / 2f).roundToInt() }.coerceAtLeast(2)
         var previous: Bitmap? = null
         for (signal in dirty) {
-            if (state.consumers == 0) continue
+            if (state.consumers == 0 || state.paused) continue
             try {
-                val bitmap = snapshot(state, capture, density, direction) ?: continue
-                // Isi tidak berubah: jangan terbitkan, supaya tidak memicu draw terus-menerus.
-                if (previous?.sameAs(bitmap) != true) {
+                val shot = snapshot(state, capture, density, direction) ?: continue
+                val frame = withContext(Dispatchers.Default) {
+                    val bitmap = shot.base.copy(Bitmap.Config.ARGB_8888, true)
+                        ?: return@withContext null
+                    if (shot.overlays.isNotEmpty()) {
+                        val canvas = Canvas(bitmap)
+                        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+                        for (overlay in shot.overlays) {
+                            canvas.drawBitmap(overlay.bitmap, null, overlay.target, paint)
+                            overlay.bitmap.recycle()
+                        }
+                    }
+                    // Isi tidak berubah: jangan terbitkan, supaya tidak memicu draw terus-menerus.
+                    if (previous?.sameAs(bitmap) == true) return@withContext null
                     previous = bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                    withContext(Dispatchers.Default) { NativeBlur.blur(bitmap, radius) }
-                    state.frame = bitmap.asImageBitmap()
+                    NativeBlur.blur(bitmap, radius)
+                    bitmap.asImageBitmap()
                 }
+                if (frame != null) state.frame = frame
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -88,13 +109,13 @@ internal fun SoftwareBlurEffect(state: BackdropState, blurRadius: Dp) {
     }
 }
 
-/** Bitmap software kecil berisi backdrop saat ini. */
+/** Rekam backdrop dalam ukuran kecil, plus isi BackdropSurface; dipanggil di main thread. */
 private suspend fun snapshot(
     state: BackdropState,
     capture: GraphicsLayer,
     density: Density,
     direction: LayoutDirection,
-): Bitmap? {
+): Capture? {
     val full = state.size
     if (full.width <= 0 || full.height <= 0) return null
     val small = IntSize(
@@ -107,23 +128,18 @@ private suspend fun snapshot(
     capture.record(density, direction, small) {
         scale(sx, sy, pivot = Offset.Zero) { drawLayer(state.layer) }
     }
-    val result = capture.toImageBitmap().asAndroidBitmap().copy(Bitmap.Config.ARGB_8888, true)
-        ?: return null
+    val base = capture.toImageBitmap().asAndroidBitmap()
 
-    if (state.surfaces.isNotEmpty()) {
-        val canvas = Canvas(result)
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
-        for (surface in state.surfaces) {
-            val bounds = surface.boundsInRoot() ?: continue
-            val local = bounds.translate(-state.position.x, -state.position.y)
-            val target = RectF(local.left * sx, local.top * sy, local.right * sx, local.bottom * sy)
-            val content = surface.capture(
-                target.width().roundToInt().coerceAtLeast(1),
-                target.height().roundToInt().coerceAtLeast(1),
-            ) ?: continue
-            canvas.drawBitmap(content, null, target, paint)
-            content.recycle()
-        }
+    val overlays = ArrayList<Overlay>()
+    for (surface in state.surfaces) {
+        val bounds = surface.boundsInRoot() ?: continue
+        val local = bounds.translate(-state.position.x, -state.position.y)
+        val target = RectF(local.left * sx, local.top * sy, local.right * sx, local.bottom * sy)
+        val content = surface.capture(
+            target.width().roundToInt().coerceAtLeast(1),
+            target.height().roundToInt().coerceAtLeast(1),
+        ) ?: continue
+        overlays += Overlay(content, target)
     }
-    return result
+    return Capture(base, overlays)
 }

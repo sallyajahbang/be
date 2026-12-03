@@ -37,7 +37,7 @@ object Thumbs {
     private val videoDispatcher = backgroundDispatcher(threads = 1, name = "thumb-video")
 
     private val cache = object : LruCache<String, Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 4 / 1024).toInt(),
+        (Runtime.getRuntime().maxMemory() / 3 / 1024).toInt(),
     ) {
         override fun sizeOf(key: String, value: Bitmap): Int =
             (value.width * value.height * 4L / 1024).toInt().coerceAtLeast(1)

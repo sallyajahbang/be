@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -131,9 +132,8 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
     }
 
     val folder = vm.openFolder?.let { path -> data.folders.firstOrNull { it.path == path } }
-    val folderData = remember(folder) {
-        folder?.let { buildGalleryData(it.media, withFolders = false) } ?: GalleryData.Empty
-    }
+    // Sudah dibangun di background saat memuat; tidak ada kerja berat di main thread saat folder dibuka.
+    val folderData = folder?.gallery ?: GalleryData.Empty
     val folderListState = rememberLazyGridState()
     // Hanya untuk transisi masuk folder; sengaja tidak disimpan saat rotasi.
     var spread by remember { mutableStateOf<FolderSpread?>(null) }
@@ -144,6 +144,12 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
     val inFolder = vm.tab == GalleryTab.FOLDERS && folder != null
     LaunchedEffect(inFolder) {
         if (!inFolder) spread = null
+    }
+    // Blur tab bar dibekukan saat animasi folder dan saat viewer terbuka (tab bar tertutup viewer).
+    val blurPaused = spread != null || vm.session != null
+    DisposableEffect(blurPaused) {
+        if (blurPaused) tabBackdrop.pause()
+        onDispose { if (blurPaused) tabBackdrop.resume() }
     }
     val folderSpread = spread?.takeIf { it.folderPath == vm.openFolder }
     // Posisi sampul saat folder dibuka: tujuan animasi keluar. Hilang saat rotasi (keluar tanpa animasi).
@@ -197,6 +203,7 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
             TabHost(
                 target = vm.tab,
                 modifier = Modifier.fillMaxSize().backdropSource(tabBackdrop).background(c.background),
+                backdrop = tabBackdrop,
             ) { tab ->
                 if (tab == GalleryTab.PHOTOS) {
                     GalleryScreen(

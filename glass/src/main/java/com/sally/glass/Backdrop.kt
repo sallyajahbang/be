@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.channels.Channel
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -45,6 +46,24 @@ class BackdropState internal constructor(internal val layer: GraphicsLayer) {
 
     /** Jumlah elemen [glass] yang sedang tampil. */
     internal var consumers = 0
+
+    /** Sinyal "isi backdrop mungkin berubah" untuk blur software. */
+    internal val dirty = Channel<Unit>(Channel.CONFLATED)
+    private var pauses = 0
+    internal val paused: Boolean get() = pauses > 0
+
+    /**
+     * Hentikan pembaruan blur software sementara (animasi besar, viewer terbuka): blur memakai
+     * frame terakhir. Setiap pause() harus diikuti satu resume(). Tidak berpengaruh di Android 12+.
+     */
+    fun pause() {
+        pauses++
+    }
+
+    fun resume() {
+        if (pauses > 0) pauses--
+        if (pauses == 0) dirty.trySend(Unit)
+    }
     internal val surfaces = mutableListOf<BackdropSurface>()
 
     fun addSurface(surface: BackdropSurface) {

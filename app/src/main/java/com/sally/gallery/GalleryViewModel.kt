@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Jeda untuk menggabungkan banyak notifikasi MediaStore menjadi satu kali muat ulang. */
-private const val RELOAD_DEBOUNCE_MS = 400L
+private const val RELOAD_DEBOUNCE_MS = 800L
 
 private const val PREFS_NAME = "gallery_prefs"
 private const val KEY_TAB = "last_tab"
@@ -111,11 +111,16 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             session = null
             return
         }
-        loading = true
+        // "Memuat…" hanya pada muat pertama; muat ulang di latar tidak mengganggu UI.
+        loading = data.media.isEmpty()
         try {
-            data = withContext(Dispatchers.IO) {
-                buildGalleryData(MediaRepository.load(getApplication()))
+            val old = data.media
+            val fresh = withContext(Dispatchers.IO) {
+                val media = MediaRepository.load(getApplication())
+                // Tidak ada yang berubah: jangan bangun ulang dan jangan ganti data (hindari recomposition).
+                if (media == old) null else buildGalleryData(media)
             }
+            if (fresh != null) data = fresh
             error = null
             if (data.media.isEmpty()) session = null
             // Folder yang sedang dibuka sudah kosong/terhapus: kembali ke daftar folder.
