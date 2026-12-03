@@ -31,13 +31,13 @@ import kotlin.math.roundToInt
  * - Cache memori (LRU), file gagal diingat supaya tidak dicoba ulang, dan durasi video disimpan.
  */
 object Thumbs {
-    private const val SIZE_PX = 200
+    private const val SIZE_PX = 360
 
     private val imageDispatcher = backgroundDispatcher(threads = 2, name = "thumb-image")
     private val videoDispatcher = backgroundDispatcher(threads = 1, name = "thumb-video")
 
     private val cache = object : LruCache<String, Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 6 / 1024).toInt(),
+        (Runtime.getRuntime().maxMemory() / 4 / 1024).toInt(),
     ) {
         override fun sizeOf(key: String, value: Bitmap): Int =
             (value.width * value.height * 4L / 1024).toInt().coerceAtLeast(1)

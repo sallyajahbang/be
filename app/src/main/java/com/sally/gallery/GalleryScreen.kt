@@ -6,7 +6,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -26,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
@@ -42,6 +42,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -62,12 +63,16 @@ class GridGeometry(private val state: LazyGridState) {
     /** Pojok kiri atas grid di koordinat root. */
     var origin: Offset = Offset.Zero
 
+    /** Tinggi area yang tertutup toolbar (atas) dan navigation bar (bawah), dalam px. */
+    var topInset: Int = 0
+    var bottomInset: Int = 0
+
     fun cellRect(index: Int, fullyVisible: Boolean = false): Rect? {
         val layout = state.layoutInfo
         val info = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return null
         val top = info.offset.y
         val bottom = top + info.size.height
-        if (fullyVisible && (top < 0 || bottom > layout.viewportSize.height)) return null
+        if (fullyVisible && (top < topInset || bottom > layout.viewportSize.height - bottomInset)) return null
         val left = origin.x + info.offset.x
         return Rect(left, origin.y + top, left + info.size.width, origin.y + bottom)
     }
@@ -75,7 +80,8 @@ class GridGeometry(private val state: LazyGridState) {
     /** Rect sel untuk index; kalau belum terlihat penuh, grid di-scroll dulu ke sana. */
     suspend fun revealRect(index: Int): Rect? {
         cellRect(index, fullyVisible = true)?.let { return it }
-        state.scrollToItem(index)
+        // Offset negatif: sel berhenti tepat di bawah toolbar, bukan tertutup toolbar.
+        state.scrollToItem(index, -topInset)
         return cellRect(index)
     }
 }
@@ -124,9 +130,16 @@ fun GalleryScreen(
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val entries = data.entries
+    val density = LocalDensity.current
+    val topInsetDp = statusTop + ToolbarHeight + 2.dp
+    val bottomInsetDp = navBottom + 2.dp
+    SideEffect {
+        geometry.topInset = with(density) { topInsetDp.roundToPx() }
+        geometry.bottomInset = with(density) { bottomInsetDp.roundToPx() }
+    }
 
     Box(Modifier.fillMaxSize()) {
-        if (entries.isEmpty()) {
+        if (data.media.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 BasicText(
                     text = if (loading) "Memuat…" else "Tidak ada media",
@@ -152,13 +165,7 @@ fun GalleryScreen(
                             },
                         )
                     },
-                // Konten bisa scroll sampai ke bawah toolbar (yang transparan di bawahnya).
-                contentPadding = PaddingValues(
-                    start = 2.dp,
-                    end = 2.dp,
-                    top = statusTop + ToolbarHeight + 2.dp,
-                    bottom = navBottom + 2.dp,
-                ),
+                // Tanpa contentPadding: ruang toolbar/navigation bar dibuat lewat item Inset di awal/akhir daftar.
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -166,13 +173,16 @@ fun GalleryScreen(
                     count = entries.size,
                     key = { index -> entries[index].key },
                     span = { index ->
-                        GridItemSpan(if (entries[index] is GalleryEntry.Header) maxLineSpan else 1)
+                        GridItemSpan(if (entries[index] is GalleryEntry.Media) 1 else maxLineSpan)
                     },
                     contentType = { index -> entries[index].type },
                 ) { index ->
                     when (val entry = entries[index]) {
                         is GalleryEntry.Header -> DateHeader(entry.label)
                         is GalleryEntry.Media -> Thumb(entry.item)
+                        is GalleryEntry.Inset -> Spacer(
+                            Modifier.height(if (entry.bottom) bottomInsetDp else topInsetDp),
+                        )
                     }
                 }
             }

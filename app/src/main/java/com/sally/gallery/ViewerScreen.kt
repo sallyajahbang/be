@@ -8,20 +8,28 @@ import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,28 +38,41 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -59,18 +80,88 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
-private const val OPEN_MS = 280
-private const val CLOSE_MS = 240
+private const val OPEN_MS = 340
+private const val CLOSE_MS = 300
+private const val MAX_ZOOM = 5f
+private const val DOUBLE_TAP_ZOOM = 2.5f
+
+// Mulai cepat, mendarat pelan.
+private val OpenEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val CloseEasing = CubicBezierEasing(0.4f, 0f, 0.2f, 1f)
 
 private fun mix(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
+/** Rect gambar yang di-"fit" ke area w x h, di tengah. */
+private fun fitRect(w: Float, h: Float, aspect: Float): Rect {
+    val fw: Float
+    val fh: Float
+    if (w / h > aspect) {
+        fh = h
+        fw = h * aspect
+    } else {
+        fw = w
+        fh = w / aspect
+    }
+    return Rect((w - fw) / 2f, (h - fh) / 2f, (w + fw) / 2f, (h + fh) / 2f)
+}
+
+/** Batas geser (px) di tiap sumbu pada zoom tertentu, supaya tepi gambar tidak lepas dari layar. */
+private fun panBounds(zoom: Float, w: Float, h: Float, aspect: Float?): Pair<Float, Float> {
+    val fit = fitRect(w, h, aspect ?: (w / h))
+    return max(0f, (fit.width * zoom - w) / 2f) to max(0f, (fit.height * zoom - h) / 2f)
+}
+
+private fun thumbAspect(item: MediaItem): Float? =
+    Thumbs.peek(item)?.takeIf { it.height > 0 }?.let { it.width.toFloat() / it.height }
+
 /**
- * Viewer dengan transisi:
- *  - buka: thumbnail dari sel grid membesar ke ukuran layar, lalu pager + file asli muncul.
- *  - tutup: kebalikannya, menyusut ke sel grid foto yang sedang dilihat.
+ * Transformasi halaman yang sedang dilihat. Dibaca di fase draw (graphicsLayer),
+ * jadi menggeser/zoom tidak memicu recomposition.
+ */
+@Stable
+private class PageTransform {
+    // Zoom dan geser (pinch / double tap).
+    var zoom by mutableFloatStateOf(1f)
+    var panX by mutableFloatStateOf(0f)
+    var panY by mutableFloatStateOf(0f)
+
+    // Geser ke bawah untuk menutup.
+    var dragX by mutableFloatStateOf(0f)
+    var dragY by mutableFloatStateOf(0f)
+    var dragScale by mutableFloatStateOf(1f)
+
+    /** 1 = latar hitam penuh; mengecil saat ditarik ke bawah. */
+    var backdrop by mutableFloatStateOf(1f)
+    var dragging by mutableStateOf(false)
+
+    val scale: Float get() = zoom * dragScale
+    val translationX: Float get() = panX + dragX
+    val translationY: Float get() = panY + dragY
+
+    fun reset() {
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        dragX = 0f
+        dragY = 0f
+        dragScale = 1f
+        backdrop = 1f
+        dragging = false
+    }
+}
+
+/**
+ * Viewer dengan:
+ *  - transisi buka/tutup dari/ke sel grid;
+ *  - ketuk sekali = sembunyikan/tampilkan toolbar;
+ *  - ketuk dua kali = zoom / kembali; cubit 2 jari = zoom;
+ *  - geser ke bawah = tutup, mengecil dari posisi jari terakhir ke sel grid.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -86,34 +177,93 @@ fun ViewerScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(initialPage = startIndex, pageCount = { items.size })
+    val transform = remember { PageTransform() }
 
     // 0 = posisi sel grid, 1 = ukuran layar penuh.
     val progress = remember { Animatable(0f) }
     var cellRect by remember { mutableStateOf(startRect) }
+    // Rect akhir animasi buka / rect awal animasi tutup. null = gambar "fit" di layar.
+    var fullRect by remember { mutableStateOf<Rect?>(null) }
     var pagerVisible by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
+    var barsVisible by remember { mutableStateOf(true) }
+    var rootSize by remember { mutableStateOf(IntSize.Zero) }
 
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(OPEN_MS, easing = FastOutSlowInEasing))
+        progress.animateTo(1f, tween(OPEN_MS, easing = OpenEasing))
         pagerVisible = true
     }
 
-    val close: () -> Unit = {
+    // Pindah halaman: zoom/geser kembali normal.
+    LaunchedEffect(pagerState.currentPage) { transform.reset() }
+
+    val startClose: () -> Unit = {
         if (!closing) {
             closing = true
+            val w = rootSize.width.toFloat().coerceAtLeast(1f)
+            val h = rootSize.height.toFloat().coerceAtLeast(1f)
+            val page = pagerState.currentPage
+
+            // Posisi & ukuran gambar saat ini di layar (sudah termasuk zoom / geser jari),
+            // jadi animasi tutup mulai persis dari situ.
+            val fit = fitRect(w, h, thumbAspect(items[page]) ?: (w / h))
+            val s = transform.scale
+            val cx = w / 2f
+            val cy = h / 2f
+            fullRect = Rect(
+                left = cx + (fit.left - cx) * s + transform.translationX,
+                top = cy + (fit.top - cy) * s + transform.translationY,
+                right = cx + (fit.right - cx) * s + transform.translationX,
+                bottom = cy + (fit.bottom - cy) * s + transform.translationY,
+            )
+            pagerVisible = false
+
             scope.launch {
-                cellRect = resolveCellRect(pagerState.currentPage) ?: cellRect
-                pagerVisible = false
-                progress.animateTo(0f, tween(CLOSE_MS, easing = FastOutSlowInEasing))
+                cellRect = resolveCellRect(page) ?: cellRect
+                progress.animateTo(0f, tween(CLOSE_MS, easing = CloseEasing))
                 onClosed()
             }
         }
     }
-    BackHandler(enabled = !closing, onBack = close)
+    BackHandler(enabled = !closing, onBack = startClose)
+
+    val onDragDelta: (Float, Float) -> Unit = { dx, dy ->
+        val h = rootSize.height.toFloat().coerceAtLeast(1f)
+        transform.dragging = true
+        transform.dragX += dx
+        transform.dragY = (transform.dragY + dy).coerceAtLeast(0f)
+        val p = (transform.dragY / (h * 0.45f)).coerceIn(0f, 1f)
+        transform.dragScale = 1f - 0.45f * p
+        transform.backdrop = 1f - 0.9f * p
+    }
+    val onDragEnd: (Float) -> Unit = { velocityY ->
+        val h = rootSize.height.toFloat().coerceAtLeast(1f)
+        if (transform.dragY > h * 0.12f || velocityY > 1400f) {
+            startClose()
+        } else {
+            // Tidak cukup jauh: kembali ke posisi semula.
+            scope.launch {
+                val x0 = transform.dragX
+                val y0 = transform.dragY
+                val s0 = transform.dragScale
+                val b0 = transform.backdrop
+                animate(0f, 1f, animationSpec = tween(220, easing = FastOutSlowInEasing)) { t, _ ->
+                    transform.dragX = mix(x0, 0f, t)
+                    transform.dragY = mix(y0, 0f, t)
+                    transform.dragScale = mix(s0, 1f, t)
+                    transform.backdrop = mix(b0, 1f, t)
+                }
+                transform.dragging = false
+            }
+        }
+    }
+
+    // Geser antar halaman dimatikan saat zoom atau saat sedang ditarik ke bawah.
+    val swipeEnabled by remember { derivedStateOf { transform.zoom <= 1.01f && !transform.dragging } }
 
     val barAlpha by animateFloatAsState(
-        targetValue = if (pagerVisible) 1f else 0f,
-        animationSpec = tween(150),
+        targetValue = if (pagerVisible && barsVisible && !transform.dragging) 1f else 0f,
+        animationSpec = tween(180),
         label = "bar",
     )
     val current = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
@@ -121,40 +271,60 @@ fun ViewerScreen(
     Box(
         Modifier
             .fillMaxSize()
+            .onSizeChanged { rootSize = it }
             // Cegah tap tembus ke grid di bawah selama animasi.
             .pointerInput(Unit) { detectTapGestures(onTap = { }) },
     ) {
-        // Latar hitam memudar mengikuti progres animasi.
+        // Latar hitam: memudar mengikuti animasi buka/tutup dan tarikan ke bawah.
         Box(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = progress.value }
+                .graphicsLayer { alpha = progress.value * transform.backdrop }
                 .background(Color.Black),
         )
 
         // Pager sudah dikomposisi sejak awal (gambar mulai dimuat), tapi baru terlihat setelah animasi buka selesai.
         HorizontalPager(
             state = pagerState,
-            userScrollEnabled = pagerVisible,
+            userScrollEnabled = pagerVisible && swipeEnabled,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = if (pagerVisible) 1f else 0f },
         ) { page ->
             val item = items[page]
-            if (item.kind == MediaKind.VIDEO) {
-                // Video hanya diputar saat halaman aktif dan terlihat.
-                VideoPage(item = item, active = pagerVisible && page == pagerState.currentPage)
-            } else {
-                ImagePage(item = item, loader = loader)
+            val isCurrent = page == pagerState.currentPage
+            val isVideo = item.kind == MediaKind.VIDEO
+
+            PageFrame(
+                item = item,
+                isCurrent = isCurrent,
+                enabled = pagerVisible && !closing,
+                zoomEnabled = !isVideo,
+                transform = transform,
+                onTap = { barsVisible = !barsVisible },
+                onDragDelta = onDragDelta,
+                onDragEnd = onDragEnd,
+            ) {
+                if (isVideo) {
+                    // Video hanya diputar saat halaman aktif dan terlihat.
+                    VideoPage(
+                        item = item,
+                        active = pagerVisible && isCurrent,
+                        controlsVisible = barsVisible,
+                    )
+                } else {
+                    ImagePage(item = item, loader = loader)
+                }
             }
         }
 
-        // Gambar transisi (thumbnail yang membesar / menyusut).
+        // Gambar transisi (thumbnail yang membesar / menyusut), digambar langsung tanpa layout ulang.
         if (!pagerVisible) {
             TransitionImage(
                 item = current,
                 progress = { progress.value },
                 cellRect = { cellRect },
+                fullRect = { fullRect },
             )
         }
 
@@ -177,7 +347,7 @@ fun ViewerScreen(
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    GIconButton(icon = GIcon.Back, onClick = close)
+                    GIconButton(icon = GIcon.Back, onClick = startClose)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         BasicText(
                             text = current.name,
@@ -202,60 +372,245 @@ fun ViewerScreen(
     }
 }
 
+private class AnimHolder {
+    var job: Job? = null
+}
+
+private enum class GestureMode { Undecided, Pinch, Pan, Drag, Ignore }
+
 /**
- * Thumbnail yang bergerak dari sel grid (crop persegi) ke ukuran "fit" layar.
- * Posisi/ukuran dihitung di fase layout, jadi animasi tidak memicu recomposition per frame.
- * Container selalu memakai Crop: di awal persegi (sama dengan grid), di akhir
- * rasionya sama dengan gambar sehingga Crop = Fit.
+ * Satu halaman: menangani ketuk, ketuk dua kali, cubit, geser, dan tarik ke bawah,
+ * lalu menerapkan hasilnya ke isi halaman lewat graphicsLayer.
+ */
+@Composable
+private fun PageFrame(
+    item: MediaItem,
+    isCurrent: Boolean,
+    enabled: Boolean,
+    zoomEnabled: Boolean,
+    transform: PageTransform,
+    onTap: () -> Unit,
+    onDragDelta: (Float, Float) -> Unit,
+    onDragEnd: (Float) -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val currentOnTap by rememberUpdatedState(onTap)
+    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+    val anim = remember { AnimHolder() }
+
+    fun animateZoom(zoom1: Float, panX1: Float, panY1: Float) {
+        anim.job?.cancel()
+        anim.job = scope.launch {
+            val z0 = transform.zoom
+            val x0 = transform.panX
+            val y0 = transform.panY
+            animate(0f, 1f, animationSpec = tween(260, easing = FastOutSlowInEasing)) { t, _ ->
+                transform.zoom = mix(z0, zoom1, t)
+                transform.panX = mix(x0, panX1, t)
+                transform.panY = mix(y0, panY1, t)
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            // Ketuk 1x dan 2x. Dipasang lebih dulu (lebih luar) dari detektor gerakan di bawahnya.
+            .pointerInput(isCurrent, enabled, zoomEnabled) {
+                if (!isCurrent || !enabled) return@pointerInput
+                val w = size.width.toFloat()
+                val h = size.height.toFloat()
+                val doubleTap: (Offset) -> Unit = { pos ->
+                    if (transform.zoom > 1.05f) {
+                        animateZoom(1f, 0f, 0f)
+                    } else {
+                        // Zoom ke titik yang diketuk: titik itu tetap di bawah jari.
+                        val z = DOUBLE_TAP_ZOOM
+                        val (bx, by) = panBounds(z, w, h, thumbAspect(item))
+                        val ox = ((pos.x - w / 2f) * (1f - z)).coerceIn(-bx, bx)
+                        val oy = ((pos.y - h / 2f) * (1f - z)).coerceIn(-by, by)
+                        animateZoom(z, ox, oy)
+                    }
+                }
+                detectTapGestures(
+                    onTap = { currentOnTap() },
+                    onDoubleTap = if (zoomEnabled) doubleTap else null,
+                )
+            }
+            // Cubit, geser saat zoom, dan tarik ke bawah.
+            .pointerInput(isCurrent, enabled, zoomEnabled) {
+                if (!isCurrent || !enabled) return@pointerInput
+                val w = size.width.toFloat()
+                val h = size.height.toFloat()
+                viewerGestures(
+                    zoomEnabled = zoomEnabled,
+                    isZoomed = { transform.zoom > 1.02f },
+                    onPinchPan = { centroid, pan, zoomChange ->
+                        anim.job?.cancel()
+                        val old = transform.zoom
+                        val new = (old * zoomChange).coerceIn(1f, MAX_ZOOM)
+                        // Titik di bawah jari tetap di tempatnya saat zoom berubah.
+                        val qx = centroid.x - w / 2f
+                        val qy = centroid.y - h / 2f
+                        val ratio = new / old
+                        val (bx, by) = panBounds(new, w, h, thumbAspect(item))
+                        transform.zoom = new
+                        transform.panX = (qx - (qx - transform.panX) * ratio + pan.x).coerceIn(-bx, bx)
+                        transform.panY = (qy - (qy - transform.panY) * ratio + pan.y).coerceIn(-by, by)
+                    },
+                    onTransformEnd = {
+                        if (transform.zoom < 1.05f) animateZoom(1f, 0f, 0f)
+                    },
+                    onDragDelta = { dx, dy -> currentOnDragDelta(dx, dy) },
+                    onDragEnd = { vy -> currentOnDragEnd(vy) },
+                )
+            }
+            .graphicsLayer {
+                if (isCurrent) {
+                    val s = transform.scale
+                    scaleX = s
+                    scaleY = s
+                    translationX = transform.translationX
+                    translationY = transform.translationY
+                }
+            },
+        content = content,
+    )
+}
+
+/**
+ * Deteksi gerakan khusus viewer.
+ *  - 2 jari: cubit (zoom + geser). Selalu dikonsumsi.
+ *  - 1 jari saat sudah zoom: geser gambar.
+ *  - 1 jari saat tidak zoom: gerakan vertikal ke bawah = tarik untuk menutup (dikonsumsi);
+ *    gerakan lain tidak dikonsumsi, jadi pager yang menanganinya (geser antar halaman).
+ */
+private suspend fun PointerInputScope.viewerGestures(
+    zoomEnabled: Boolean,
+    isZoomed: () -> Boolean,
+    onPinchPan: (centroid: Offset, pan: Offset, zoomChange: Float) -> Unit,
+    onTransformEnd: () -> Unit,
+    onDragDelta: (dx: Float, dy: Float) -> Unit,
+    onDragEnd: (velocityY: Float) -> Unit,
+) {
+    awaitEachGesture {
+        awaitFirstDown(requireUnconsumed = false)
+        val zoomedAtStart = isZoomed()
+        var mode = GestureMode.Undecided
+        var total = Offset.Zero
+        val tracker = VelocityTracker()
+
+        do {
+            val event = awaitPointerEvent()
+            val pressed = event.changes.count { it.pressed }
+            val first = event.changes.firstOrNull { it.pressed } ?: event.changes.first()
+            tracker.addPointerInputChange(first)
+
+            if (zoomEnabled && pressed >= 2 && (mode == GestureMode.Undecided || mode == GestureMode.Pinch)) {
+                mode = GestureMode.Pinch
+                val zoom = event.calculateZoom()
+                val pan = event.calculatePan()
+                if (zoom != 1f || pan != Offset.Zero) {
+                    onPinchPan(event.calculateCentroid(useCurrent = true), pan, zoom)
+                    event.changes.forEach { if (it.positionChanged()) it.consume() }
+                }
+            } else if (pressed >= 1) {
+                val pan = first.positionChange()
+                when (mode) {
+                    GestureMode.Undecided -> {
+                        total += pan
+                        if (total.getDistance() > viewConfiguration.touchSlop) {
+                            if (zoomedAtStart) {
+                                mode = GestureMode.Pan
+                                onPinchPan(first.position, total, 1f)
+                                first.consume()
+                            } else if (total.y > 0f && abs(total.y) > abs(total.x)) {
+                                mode = GestureMode.Drag
+                                onDragDelta(total.x, total.y)
+                                first.consume()
+                            } else {
+                                // Horizontal / ke atas: biarkan pager.
+                                mode = GestureMode.Ignore
+                            }
+                        }
+                    }
+
+                    GestureMode.Pan, GestureMode.Pinch -> {
+                        onPinchPan(first.position, pan, 1f)
+                        first.consume()
+                    }
+
+                    GestureMode.Drag -> {
+                        onDragDelta(pan.x, pan.y)
+                        first.consume()
+                    }
+
+                    GestureMode.Ignore -> Unit
+                }
+            }
+        } while (event.changes.any { it.pressed })
+
+        when (mode) {
+            GestureMode.Pinch, GestureMode.Pan -> onTransformEnd()
+            GestureMode.Drag -> onDragEnd(tracker.calculateVelocity().y)
+            else -> Unit
+        }
+    }
+}
+
+/**
+ * Thumbnail yang bergerak antara sel grid (crop persegi) dan rect layar penuh.
+ * Digambar langsung di fase draw (crop tengah dihitung per frame), tanpa measure/layout
+ * ulang tiap frame, jadi lebih halus dibanding mengubah ukuran composable.
  */
 @Composable
 private fun TransitionImage(
     item: MediaItem,
     progress: () -> Float,
     cellRect: () -> Rect,
+    fullRect: () -> Rect?,
 ) {
     val c = galleryColors
     val bitmap = remember(item.uri) { Thumbs.peek(item)?.asImageBitmap() }
     val aspect = if (bitmap != null && bitmap.height > 0) bitmap.width.toFloat() / bitmap.height else 1f
 
-    Box(
-        Modifier.layout { measurable, constraints ->
-            val sw = constraints.maxWidth.toFloat()
-            val sh = constraints.maxHeight.toFloat()
-            val fitW: Float
-            val fitH: Float
-            if (sw / sh > aspect) {
-                fitH = sh
-                fitW = sh * aspect
-            } else {
-                fitW = sw
-                fitH = sw / aspect
-            }
-            val toLeft = (sw - fitW) / 2f
-            val toTop = (sh - fitH) / 2f
+    Canvas(Modifier.fillMaxSize()) {
+        val to = fullRect() ?: fitRect(size.width, size.height, aspect)
+        val from = cellRect()
+        val p = progress()
 
-            val p = progress()
-            val from = cellRect()
-            val w = mix(from.width, fitW, p).roundToInt().coerceAtLeast(1)
-            val h = mix(from.height, fitH, p).roundToInt().coerceAtLeast(1)
-            val x = mix(from.left, toLeft, p).roundToInt()
-            val y = mix(from.top, toTop, p).roundToInt()
+        val left = mix(from.left, to.left, p)
+        val top = mix(from.top, to.top, p)
+        val w = mix(from.width, to.width, p)
+        val h = mix(from.height, to.height, p)
+        if (w < 1f || h < 1f) return@Canvas
 
-            val placeable = measurable.measure(Constraints.fixed(w, h))
-            layout(constraints.maxWidth, constraints.maxHeight) {
-                placeable.place(x, y)
-            }
-        },
-    ) {
         if (bitmap != null) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+            // Crop tengah: ambil bagian bitmap yang rasionya sama dengan kotak tujuan.
+            val bw = bitmap.width
+            val bh = bitmap.height
+            val boxAspect = w / h
+            val srcW: Int
+            val srcH: Int
+            if (bw.toFloat() / bh > boxAspect) {
+                srcH = bh
+                srcW = (bh * boxAspect).roundToInt().coerceIn(1, bw)
+            } else {
+                srcW = bw
+                srcH = (bw / boxAspect).roundToInt().coerceIn(1, bh)
+            }
+            drawImage(
+                image = bitmap,
+                srcOffset = IntOffset((bw - srcW) / 2, (bh - srcH) / 2),
+                srcSize = IntSize(srcW, srcH),
+                dstOffset = IntOffset(left.roundToInt(), top.roundToInt()),
+                dstSize = IntSize(w.roundToInt().coerceAtLeast(1), h.roundToInt().coerceAtLeast(1)),
+                filterQuality = FilterQuality.Medium,
             )
         } else {
-            Box(Modifier.fillMaxSize().background(c.surface))
+            drawRect(color = c.surface, topLeft = Offset(left, top), size = Size(w, h))
         }
     }
 }
@@ -315,42 +670,75 @@ private fun ImagePage(item: MediaItem, loader: ImageLoader) {
 }
 
 @Composable
-private fun VideoPage(item: MediaItem, active: Boolean) {
+private fun VideoPage(item: MediaItem, active: Boolean, controlsVisible: Boolean) {
     // Thumbnail menutupi video sampai frame pertama benar-benar tampil (tanpa kedip hitam).
     var rendered by remember(item.uri, active) { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
         if (active) {
-            VideoPlayer(uri = item.uri, onRendered = { rendered = true })
+            VideoPlayer(
+                uri = item.uri,
+                controlsVisible = controlsVisible,
+                onRendered = { rendered = true },
+            )
         }
         if (!rendered) {
             ThumbLayer(item)
         }
+        // Lapisan penangkap sentuhan. VideoView tidak menerima sentuhan sendiri; ketuk, cubit, dan
+        // tarik ditangani PageFrame, dan kontrol putar mengikuti tampil/sembunyi toolbar.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            awaitPointerEvent()
+                        }
+                    }
+                },
+        )
     }
 }
 
 @Composable
-private fun VideoPlayer(uri: Uri, onRendered: () -> Unit) {
+private fun VideoPlayer(uri: Uri, controlsVisible: Boolean, onRendered: () -> Unit) {
+    val controls by rememberUpdatedState(controlsVisible)
+    val rendered by rememberUpdatedState(onRendered)
+
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             VideoView(ctx).apply {
+                val mc = MediaController(ctx)
+                mc.setAnchorView(this)
+                setMediaController(mc)
+                tag = mc
                 setVideoURI(uri)
-                setMediaController(MediaController(ctx).also { it.setAnchorView(this) })
                 setOnInfoListener { _, what, _ ->
-                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) onRendered()
+                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) rendered()
                     true
                 }
                 setOnPreparedListener { mp ->
                     mp.isLooping = false
                     start()
+                    if (controls) mc.show(0)
                     // Cadangan kalau perangkat tidak mengirim event RENDERING_START.
-                    postDelayed({ onRendered() }, 700)
+                    postDelayed({ rendered() }, 700)
                 }
                 requestFocus()
             }
         },
-        onRelease = { view -> view.stopPlayback() },
+        update = { view ->
+            val mc = view.tag as? MediaController
+            if (mc != null && view.duration > 0) {
+                if (controlsVisible) mc.show(0) else mc.hide()
+            }
+        },
+        onRelease = { view ->
+            (view.tag as? MediaController)?.hide()
+            view.stopPlayback()
+        },
     )
 }
 

@@ -6,10 +6,16 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-/** Satu baris di grid: header tanggal (selebar grid) atau satu media. */
+/** Satu baris di grid: header tanggal (selebar grid), satu media, atau ruang kosong di awal/akhir grid. */
 sealed class GalleryEntry(val key: String, val type: Int) {
     class Header(val label: String, epochDay: Long) : GalleryEntry("h$epochDay", 0)
     class Media(val item: MediaItem, val mediaIndex: Int) : GalleryEntry("m${item.id}", 1)
+
+    /**
+     * Pengganti contentPadding: ruang untuk toolbar (atas) dan navigation bar (bawah).
+     * Dengan begini koordinat item di layoutInfo sama persis dengan koordinat di layar.
+     */
+    class Inset(val bottom: Boolean) : GalleryEntry(if (bottom) "inset-bottom" else "inset-top", if (bottom) 3 else 2)
 }
 
 /**
@@ -34,6 +40,8 @@ class GalleryData(
 
 /** Dipanggil di background thread; media harus sudah terurut dari tanggal terbaru. */
 fun buildGalleryData(media: List<MediaItem>): GalleryData {
+    if (media.isEmpty()) return GalleryData.Empty
+
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val formatter = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale("id", "ID"))
@@ -42,6 +50,7 @@ fun buildGalleryData(media: List<MediaItem>): GalleryData {
     val mediaToEntry = IntArray(media.size)
     var lastDay: LocalDate? = null
 
+    entries += GalleryEntry.Inset(bottom = false)
     media.forEachIndexed { i, item ->
         val day = Instant.ofEpochMilli(item.dateMillis).atZone(zone).toLocalDate()
         if (day != lastDay) {
@@ -56,5 +65,6 @@ fun buildGalleryData(media: List<MediaItem>): GalleryData {
         mediaToEntry[i] = entries.size
         entries += GalleryEntry.Media(item, i)
     }
+    entries += GalleryEntry.Inset(bottom = true)
     return GalleryData(media, entries, mediaToEntry)
 }

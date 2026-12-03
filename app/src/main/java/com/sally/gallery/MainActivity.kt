@@ -33,8 +33,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val PREFS_NAME = "gallery_prefs"
-private const val KEY_INDEX = "grid_index_v2"
-private const val KEY_OFFSET = "grid_offset_v2"
+private const val KEY_INDEX = "grid_index_v3"
+private const val KEY_OFFSET = "grid_offset_v3"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
