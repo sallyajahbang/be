@@ -1,13 +1,28 @@
 package com.sally.gallery
 
-import kotlinx.coroutines.delay
+import com.sally.glass.BackdropSurface
+import com.sally.glass.BackdropState
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import android.graphics.Bitmap
+import com.sally.glass.rememberBackdropState
+import com.sally.glass.backdropSource
+import com.sally.glass.LocalBackdrop
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import android.view.TextureView
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.media.MediaPlayer
-import android.net.Uri
-import android.view.Gravity
-import android.widget.FrameLayout
-import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -34,15 +49,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableIntState
-import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -174,7 +186,7 @@ private class PageTransform {
  *  - ketuk dua kali = zoom / kembali; cubit 2 jari = zoom;
  *  - geser ke bawah = tutup, mengecil dari posisi jari terakhir ke sel grid.
  */
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun ViewerScreen(
     items: List<MediaItem>,
@@ -202,6 +214,11 @@ fun ViewerScreen(
     var closing by remember { mutableStateOf(false) }
     var barsVisible by rememberSaveable { mutableStateOf(true) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
+    // Player halaman aktif; kontrolnya digambar di luar backdrop supaya bisa memblur video.
+    var video by remember { mutableStateOf<Pair<Long, VideoController>?>(null) }
+    val backdrop = rememberBackdropState()
+
+    StatusBarVisibility(visible = barsVisible || closing)
 
     LaunchedEffect(Unit) {
         if (!opened) {
@@ -301,101 +318,120 @@ fun ViewerScreen(
             // Cegah tap tembus ke grid di bawah selama animasi.
             .pointerInput(Unit) { detectTapGestures(onTap = { }) },
     ) {
-        // Latar hitam: memudar mengikuti animasi buka/tutup dan tarikan ke bawah.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = progress.value * transform.backdrop }
-                .background(Color.Black),
-        )
+        Box(Modifier.fillMaxSize().backdropSource(backdrop)) {
+            // Latar hitam: memudar mengikuti animasi buka/tutup dan tarikan ke bawah.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = progress.value * transform.backdrop }
+                    .background(Color.Black),
+            )
 
-        // Pager sudah dikomposisi sejak awal (gambar mulai dimuat), tapi baru terlihat setelah animasi buka selesai.
-        HorizontalPager(
-            state = pagerState,
-            // Key per media: halaman yang dilihat tidak bergeser saat ada media baru/terhapus.
-            key = { page -> items.getOrNull(page)?.id ?: -page.toLong() - 1 },
-            userScrollEnabled = pagerVisible && swipeEnabled,
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { alpha = if (pagerVisible) 1f else 0f },
-        ) { page ->
-            val item = items[page]
-            val isCurrent = page == pagerState.currentPage
-            val isVideo = item.kind == MediaKind.VIDEO
+            // Pager sudah dikomposisi sejak awal (gambar mulai dimuat), tapi baru terlihat setelah animasi buka selesai.
+            HorizontalPager(
+                state = pagerState,
+                // Key per media: halaman yang dilihat tidak bergeser saat ada media baru/terhapus.
+                key = { page -> items.getOrNull(page)?.id ?: -page.toLong() - 1 },
+                userScrollEnabled = pagerVisible && swipeEnabled,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = if (pagerVisible) 1f else 0f },
+            ) { page ->
+                val item = items[page]
+                val isCurrent = page == pagerState.currentPage
+                val isVideo = item.kind == MediaKind.VIDEO
 
-            PageFrame(
-                item = item,
-                isCurrent = isCurrent,
-                enabled = pagerVisible && !closing,
-                zoomEnabled = !isVideo,
-                transform = transform,
-                onTap = { barsVisible = !barsVisible },
-                onDragDelta = onDragDelta,
-                onDragEnd = onDragEnd,
-            ) {
-                if (isVideo) {
-                    // Video hanya diputar saat halaman aktif dan terlihat.
-                    VideoPage(
-                        item = item,
-                        active = pagerVisible && isCurrent,
-                        controlsVisible = pagerVisible && barsVisible && !transform.dragging,
-                    )
-                } else {
-                    ImagePage(item = item, loader = loader)
+                PageFrame(
+                    item = item,
+                    isCurrent = isCurrent,
+                    enabled = pagerVisible && !closing,
+                    zoomEnabled = !isVideo,
+                    transform = transform,
+                    onTap = { barsVisible = !barsVisible },
+                    onDragDelta = onDragDelta,
+                    onDragEnd = onDragEnd,
+                ) {
+                    if (isVideo) {
+                        // Video hanya diputar saat halaman aktif dan terlihat.
+                        VideoPage(
+                            item = item,
+                            active = pagerVisible && isCurrent,
+                            backdrop = backdrop,
+                            // Halaman lama hanya boleh menghapus controller miliknya sendiri.
+                            onController = { new ->
+                                if (new != null) video = item.id to new
+                                else if (video?.first == item.id) video = null
+                            },
+                        )
+                    } else {
+                        ImagePage(item = item, loader = loader)
+                    }
                 }
+            }
+
+            // Gambar transisi (thumbnail yang membesar / menyusut), digambar langsung tanpa layout ulang.
+            if (!pagerVisible) {
+                TransitionImage(
+                    item = current,
+                    progress = { progress.value },
+                    cellRect = { cellRect },
+                    fullRect = { fullRect },
+                )
             }
         }
 
-        // Gambar transisi (thumbnail yang membesar / menyusut), digambar langsung tanpa layout ulang.
-        if (!pagerVisible) {
-            TransitionImage(
-                item = current,
-                progress = { progress.value },
-                cellRect = { cellRect },
-                fullRect = { fullRect },
-            )
-        }
-
-        // Toolbar: gelap di area status bar, memudar jadi transparan ke bawah.
-        if (barAlpha > 0f) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = barAlpha }
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color(0xF2000000), Color(0x99000000), Color.Transparent),
-                        ),
-                    ),
-            ) {
-                Row(
+        CompositionLocalProvider(LocalBackdrop provides backdrop) {
+            // Toolbar: gelap di area status bar, memudar jadi transparan ke bawah.
+            if (barAlpha > 0f) {
+                Column(
                     Modifier
-                        .statusBarsPadding()
-                        .sideInsetsPadding()
-                        .height(uiMetrics().toolbarHeight)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = barAlpha }
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xF2000000), Color(0x99000000), Color.Transparent),
+                            ),
+                        ),
                 ) {
-                    GIconButton(icon = GIcon.Back, onClick = startClose)
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        BasicText(
-                            text = current.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = TextStyle(color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
-                        )
-                        BasicText(
-                            text = "${pagerState.currentPage + 1} / ${items.size}" +
-                                (current.kind.label()?.let { " · $it" } ?: ""),
-                            style = TextStyle(color = c.textMuted, fontSize = 12.sp),
+                    Row(
+                        Modifier
+                            .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
+                            .sideInsetsPadding()
+                            .height(uiMetrics().toolbarHeight)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        GIconButton(icon = GIcon.Back, onClick = startClose)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            BasicText(
+                                text = current.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = TextStyle(color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                            )
+                            BasicText(
+                                text = "${pagerState.currentPage + 1} / ${items.size}" +
+                                    (current.kind.label()?.let { " · $it" } ?: ""),
+                                style = TextStyle(color = c.textMuted, fontSize = 12.sp),
+                            )
+                        }
+                        GIconButton(
+                            icon = GIcon.Open,
+                            onClick = { openWithOtherApp(context, current) },
                         )
                     }
-                    GIconButton(
-                        icon = GIcon.Open,
-                        onClick = { openWithOtherApp(context, current) },
-                    )
+                    Spacer(Modifier.height(uiMetrics().toolbarFade))
                 }
-                Spacer(Modifier.height(uiMetrics().toolbarFade))
+            }
+
+            val active = video
+            if (active != null && active.first == current.id && barAlpha > 0f) {
+                VideoControls(
+                    controller = active.second,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = barAlpha },
+                )
             }
         }
     }
@@ -698,173 +734,104 @@ private fun ImagePage(item: MediaItem, loader: ImageLoader) {
     }
 }
 
-/** Posisi dan status putar satu video. */
-private class Playback(position: MutableIntState, playing: MutableState<Boolean>) {
-    var positionMs by position
-    var playWhenReady by playing
-}
-
 @Composable
-private fun VideoPage(item: MediaItem, active: Boolean, controlsVisible: Boolean) {
-    // Thumbnail menutupi video sampai frame pertama benar-benar tampil (tanpa kedip hitam).
-    var rendered by remember(item.uri, active) { mutableStateOf(false) }
-
-    // Disimpan di level halaman: VideoPlayer dilepas saat halaman tidak aktif.
+private fun VideoPage(
+    item: MediaItem,
+    active: Boolean,
+    backdrop: BackdropState,
+    onController: (VideoController?) -> Unit,
+) {
+    val context = LocalContext.current
+    // Disimpan di level halaman: player dilepas saat halaman tidak aktif.
     val positionMs = rememberSaveable(item.id) { mutableIntStateOf(0) }
     val playWhenReady = rememberSaveable(item.id) { mutableStateOf(true) }
-    val playback = remember(item.id) { Playback(positionMs, playWhenReady) }
-
-    var player by remember(item.id) { mutableStateOf<VideoView?>(null) }
-    var durationMs by remember(item.id) { mutableIntStateOf(0) }
-    var shownMs by remember(item.id) { mutableIntStateOf(positionMs.intValue) }
-    var scrubbing by remember(item.id) { mutableStateOf(false) }
-
-    LaunchedEffect(player) {
-        val view = player ?: return@LaunchedEffect
-        while (true) {
-            if (view.duration > 0) {
-                durationMs = view.duration
-                if (!scrubbing) shownMs = view.currentPosition
-            }
-            delay(200)
-        }
+    val controller = remember(item.id, active) {
+        if (active) VideoController(context.applicationContext, item.uri, positionMs, playWhenReady) else null
     }
+    val currentOnController by rememberUpdatedState(onController)
 
-    Box(Modifier.fillMaxSize()) {
-        if (active) {
-            VideoPlayer(
-                uri = item.uri,
-                playback = playback,
-                onPlayer = { player = it },
-                onRendered = { rendered = true },
-            )
-        }
-        if (!rendered) {
-            ThumbLayer(item)
-        }
-        // Lapisan penangkap sentuhan. VideoView tidak menerima sentuhan sendiri; ketuk, cubit, dan
-        // tarik ditangani PageFrame, dan kontrol putar mengikuti tampil/sembunyi toolbar.
-        Box(
-            Modifier
-                .fillMaxSize()
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            awaitPointerEvent()
-                        }
-                    }
-                },
-        )
-        if (active && controlsVisible && durationMs > 0) {
-            VideoControls(
-                playing = playback.playWhenReady,
-                positionMs = shownMs,
-                durationMs = durationMs,
-                onToggle = {
-                    player?.let { view ->
-                        playback.playWhenReady = !playback.playWhenReady
-                        if (playback.playWhenReady) view.start() else view.pause()
-                    }
-                },
-                onScrub = { ms ->
-                    scrubbing = true
-                    shownMs = ms
-                    playback.positionMs = ms
-                    player?.seekTo(ms)
-                },
-                onScrubEnd = { scrubbing = false },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
-    }
-}
-
-@Composable
-private fun VideoPlayer(
-    uri: Uri,
-    playback: Playback,
-    onPlayer: (VideoView?) -> Unit,
-    onRendered: () -> Unit,
-) {
-    val currentOnPlayer by rememberUpdatedState(onPlayer)
-    val rendered by rememberUpdatedState(onRendered)
-
-    var player by remember { mutableStateOf<VideoView?>(null) }
-
-    fun savePosition(view: VideoView) {
-        // duration <= 0 berarti player belum siap / sudah dilepas; jangan timpa posisi tersimpan.
-        if (view.duration > 0) {
-            playback.positionMs = view.currentPosition
-        }
+    // Frame video diberikan langsung ke blur software (Android 11 ke bawah).
+    val videoSurface = remember(controller) { VideoBackdropSurface(controller) }
+    DisposableEffect(videoSurface, backdrop) {
+        backdrop.addSurface(videoSurface)
+        onDispose { backdrop.removeSurface(videoSurface) }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, player) {
-        val view = player
-        var paused = false
+    DisposableEffect(controller, lifecycleOwner) {
+        if (controller == null) return@DisposableEffect onDispose { }
+        currentOnController(controller)
         val observer = LifecycleEventObserver { _, event ->
-            if (view == null) return@LifecycleEventObserver
-            if (event == Lifecycle.Event.ON_PAUSE) {
-                if (view.duration > 0) {
-                    playback.playWhenReady = view.isPlaying
-                    savePosition(view)
-                    view.pause()
-                    paused = true
-                }
-            } else if (event == Lifecycle.Event.ON_RESUME && paused) {
-                paused = false
-                if (playback.playWhenReady) view.start()
-            }
+            if (event == Lifecycle.Event.ON_PAUSE) controller.onHostPause()
+            if (event == Lifecycle.Event.ON_RESUME) controller.onHostResume()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            controller.release()
+            currentOnController(null)
+        }
     }
 
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-            val video = VideoView(ctx).apply {
-                setVideoURI(uri)
-                setOnInfoListener { _, what, _ ->
-                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) rendered()
-                    true
-                }
-                // Dipanggil lagi setiap surface dibuat ulang (kembali dari background).
-                setOnPreparedListener { mp ->
-                    mp.isLooping = false
-                    if (playback.positionMs > 0) seekTo(playback.positionMs)
-                    if (playback.playWhenReady) start()
-                    // Cadangan kalau perangkat tidak mengirim event RENDERING_START.
-                    postDelayed({ rendered() }, 700)
-                }
-                setOnCompletionListener {
-                    playback.positionMs = 0
-                    playback.playWhenReady = false
-                }
-                requestFocus()
-                player = this
-                currentOnPlayer(this)
-            }
-            // VideoView mengecil mengikuti rasio video; FrameLayout menjaganya tetap di tengah.
-            FrameLayout(ctx).apply {
-                addView(
-                    video,
-                    FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        Gravity.CENTER,
-                    ),
-                )
-            }
-        },
-        onRelease = { frame ->
-            val view = frame.getChildAt(0) as VideoView
-            savePosition(view)
-            view.stopPlayback()
-            player = null
-            currentOnPlayer(null)
-        },
-    )
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (controller != null) {
+            val aspect = controller.aspect.takeIf { it > 0f } ?: thumbAspect(item) ?: (16f / 9f)
+            AndroidView(
+                modifier = Modifier
+                    .aspectRatio(aspect)
+                    .onGloballyPositioned {
+                        videoSurface.bounds = Rect(it.positionInRoot(), it.size.toSize())
+                    },
+                factory = { ctx ->
+                    TextureView(ctx).apply {
+                        surfaceTextureListener = controller
+                        videoSurface.view = this
+                    }
+                },
+                update = { it.keepScreenOn = controller.playing },
+            )
+        }
+        // Thumbnail menutupi video sampai frame pertama benar-benar tampil.
+        if (controller?.rendered != true) {
+            ThumbLayer(item)
+        }
+        if (controller?.failed == true) {
+            BasicText(
+                text = "Video ini tidak bisa diputar di sini.\nCoba buka dengan aplikasi lain.",
+                modifier = Modifier.padding(24.dp),
+                style = TextStyle(color = Color.White, fontSize = 14.sp),
+            )
+        }
+    }
+}
+
+private class VideoBackdropSurface(private val controller: VideoController?) : BackdropSurface {
+    var view: TextureView? = null
+    var bounds: Rect? = null
+
+    override fun boundsInRoot(): Rect? = bounds.takeIf { controller?.rendered == true }
+
+    override fun capture(width: Int, height: Int): Bitmap? =
+        view?.takeIf { it.isAvailable }?.getBitmap(width, height)
+}
+
+/** Menyembunyikan status bar mengikuti toolbar viewer; selalu dikembalikan saat viewer ditutup. */
+@Composable
+private fun StatusBarVisibility(visible: Boolean) {
+    val view = LocalView.current
+    val activity = view.context as? Activity ?: return
+    val controller = remember(view) { WindowCompat.getInsetsController(activity.window, view) }
+    LaunchedEffect(visible) {
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (visible) {
+            controller.show(WindowInsetsCompat.Type.statusBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+        }
+    }
+    DisposableEffect(controller) {
+        onDispose { controller.show(WindowInsetsCompat.Type.statusBars()) }
+    }
 }
 
 private fun openWithOtherApp(context: Context, item: MediaItem) {

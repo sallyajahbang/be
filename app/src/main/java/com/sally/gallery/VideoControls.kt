@@ -1,9 +1,9 @@
 package com.sally.gallery
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -13,53 +13,81 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sally.glass.glass
+import kotlinx.coroutines.delay
 
-/** Bar kontrol video satu baris di bawah layar: putar/jeda, waktu, seek bar, durasi. */
+/** Tombol putar/jeda dan progress bar berbentuk pil; blur hanya di belakang keduanya. */
 @Composable
-fun VideoControls(
-    playing: Boolean,
-    positionMs: Int,
-    durationMs: Int,
-    onToggle: () -> Unit,
-    onScrub: (Int) -> Unit,
-    onScrubEnd: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+fun VideoControls(controller: VideoController, modifier: Modifier = Modifier) {
     val c = galleryColors
+    var shownMs by remember(controller) { mutableIntStateOf(0) }
+    var scrubbing by remember(controller) { mutableStateOf(false) }
+
+    LaunchedEffect(controller) {
+        while (true) {
+            if (!scrubbing) shownMs = controller.positionMs()
+            delay(100)
+        }
+    }
+
+    val durationMs = controller.durationMs
+    if (durationMs <= 0) return
     val timeStyle = TextStyle(color = c.text, fontSize = 12.sp)
+    val pill = RoundedCornerShape(50)
+
     Row(
         modifier
             .fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
             .windowInsetsPadding(
                 WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        GIconButton(icon = if (playing) GIcon.Pause else GIcon.Play, onClick = onToggle)
-        BasicText(formatDuration(positionMs.toLong()), Modifier.padding(horizontal = 10.dp), timeStyle)
-        SeekBar(
-            fraction = if (durationMs > 0) positionMs.toFloat() / durationMs else 0f,
-            onSeek = { onScrub((it * durationMs).toInt()) },
-            onSeekEnd = onScrubEnd,
-            modifier = Modifier.weight(1f),
+        GIconButton(
+            icon = if (controller.playing) GIcon.Pause else GIcon.Play,
+            onClick = controller::toggle,
         )
-        BasicText(formatDuration(durationMs.toLong()), Modifier.padding(start = 10.dp), timeStyle)
+        Row(
+            Modifier
+                .weight(1f)
+                .height(40.dp)
+                .glass(pill, c.chip)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BasicText(formatDuration(shownMs.toLong()), style = timeStyle)
+            SeekBar(
+                fraction = shownMs.toFloat() / durationMs,
+                onSeek = {
+                    scrubbing = true
+                    shownMs = (it * durationMs).toInt()
+                    controller.seekTo(shownMs)
+                },
+                onSeekEnd = { scrubbing = false },
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+            )
+            BasicText(formatDuration(durationMs.toLong()), style = timeStyle)
+        }
     }
 }
 

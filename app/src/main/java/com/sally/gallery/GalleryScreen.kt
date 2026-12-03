@@ -1,5 +1,12 @@
 package com.sally.gallery
 
+import com.sally.glass.rememberBackdropState
+import com.sally.glass.backdropSource
+import com.sally.glass.LocalBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -16,8 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -116,6 +121,7 @@ fun PermissionScreen(onRequest: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GalleryScreen(
     data: GalleryData,
@@ -132,7 +138,7 @@ fun GalleryScreen(
 ) {
     val c = galleryColors
     val currentOnOpen by rememberUpdatedState(onOpen)
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val statusTop = WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val entries = data.entries
     val density = LocalDensity.current
@@ -144,85 +150,92 @@ fun GalleryScreen(
         geometry.bottomInset = with(density) { bottomInsetDp.roundToPx() }
     }
 
+    val backdrop = rememberBackdropState()
+
     Box(Modifier.fillMaxSize()) {
-        if (data.media.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(
-                    Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    BasicText(
-                        text = when {
-                            loading -> "Memuat…"
-                            error != null -> "Gagal memuat media\n$error"
-                            else -> "Tidak ada media"
-                        },
-                        style = TextStyle(color = c.textMuted, fontSize = 15.sp, textAlign = TextAlign.Center),
-                    )
-                    if (!loading && error != null) {
-                        Spacer(Modifier.height(16.dp))
-                        GButton(text = "Coba lagi", onClick = onRefresh)
+        // Sumber blur untuk tombol di toolbar.
+        Box(Modifier.fillMaxSize().backdropSource(backdrop).background(c.background)) {
+            if (data.media.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        BasicText(
+                            text = when {
+                                loading -> "Memuat…"
+                                error != null -> "Gagal memuat media\n$error"
+                                else -> "Tidak ada media"
+                            },
+                            style = TextStyle(color = c.textMuted, fontSize = 15.sp, textAlign = TextAlign.Center),
+                        )
+                        if (!loading && error != null) {
+                            Spacer(Modifier.height(16.dp))
+                            GButton(text = "Coba lagi", onClick = onRefresh)
+                        }
                     }
                 }
-            }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(metrics.columns),
-                state = gridState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .sideInsetsPadding()
-                    .onGloballyPositioned { geometry.origin = it.positionInRoot() }
-                    // Satu detektor tap untuk seluruh grid, bukan satu handler per item.
-                    .pointerInput(gridState) {
-                        detectTapGestures(
-                            onTap = { pos ->
-                                val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-                                    pos.x >= info.offset.x && pos.x < info.offset.x + info.size.width &&
-                                        pos.y >= info.offset.y && pos.y < info.offset.y + info.size.height
-                                }
-                                if (hit != null) currentOnOpen(hit.index)
-                            },
-                        )
-                    },
-                // Tanpa contentPadding: ruang toolbar/navigation bar dibuat lewat item Inset di awal/akhir daftar.
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                items(
-                    count = entries.size,
-                    key = { index -> entries[index].key },
-                    span = { index ->
-                        GridItemSpan(if (entries[index] is GalleryEntry.Media) 1 else maxLineSpan)
-                    },
-                    contentType = { index -> entries[index].type },
-                ) { index ->
-                    when (val entry = entries[index]) {
-                        is GalleryEntry.Header -> DateHeader(entry.label, metrics)
-                        is GalleryEntry.Media -> Thumb(entry.item)
-                        is GalleryEntry.Inset -> Spacer(
-                            Modifier.height(if (entry.bottom) bottomInsetDp else topInsetDp),
-                        )
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(metrics.columns),
+                    state = gridState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .sideInsetsPadding()
+                        .onGloballyPositioned { geometry.origin = it.positionInRoot() }
+                        // Satu detektor tap untuk seluruh grid, bukan satu handler per item.
+                        .pointerInput(gridState) {
+                            detectTapGestures(
+                                onTap = { pos ->
+                                    val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                        pos.x >= info.offset.x && pos.x < info.offset.x + info.size.width &&
+                                            pos.y >= info.offset.y && pos.y < info.offset.y + info.size.height
+                                    }
+                                    if (hit != null) currentOnOpen(hit.index)
+                                },
+                            )
+                        },
+                    // Tanpa contentPadding: ruang toolbar/navigation bar dibuat lewat item Inset di awal/akhir daftar.
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(
+                        count = entries.size,
+                        key = { index -> entries[index].key },
+                        span = { index ->
+                            GridItemSpan(if (entries[index] is GalleryEntry.Media) 1 else maxLineSpan)
+                        },
+                        contentType = { index -> entries[index].type },
+                    ) { index ->
+                        when (val entry = entries[index]) {
+                            is GalleryEntry.Header -> DateHeader(entry.label, metrics)
+                            is GalleryEntry.Media -> Thumb(entry.item)
+                            is GalleryEntry.Inset -> Spacer(
+                                Modifier.height(if (entry.bottom) bottomInsetDp else topInsetDp),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Toolbar(
-            count = data.media.size,
-            loading = loading,
-            failed = error != null,
-            partialAccess = partialAccess,
-            rawMissing = rawMissing,
-            onRawAccess = onRawAccess,
-            onRefresh = onRefresh,
-            onSelectMore = onSelectMore,
-            modifier = Modifier.align(Alignment.TopStart),
-        )
+        CompositionLocalProvider(LocalBackdrop provides backdrop) {
+            Toolbar(
+                count = data.media.size,
+                loading = loading,
+                failed = error != null,
+                partialAccess = partialAccess,
+                rawMissing = rawMissing,
+                onRawAccess = onRawAccess,
+                onSelectMore = onSelectMore,
+                modifier = Modifier.align(Alignment.TopStart),
+            )
+        }
     }
 }
 
 /** Toolbar: gelap di area status bar, memudar jadi transparan ke bawah. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Toolbar(
     count: Int,
@@ -231,7 +244,6 @@ private fun Toolbar(
     partialAccess: Boolean,
     rawMissing: Boolean,
     onRawAccess: () -> Unit,
-    onRefresh: () -> Unit,
     onSelectMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -248,7 +260,7 @@ private fun Toolbar(
     ) {
         Row(
             Modifier
-                .statusBarsPadding()
+                .windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)
                 .sideInsetsPadding()
                 .height(metrics.toolbarHeight)
                 .padding(horizontal = 16.dp),
@@ -275,9 +287,7 @@ private fun Toolbar(
             }
             if (rawMissing) {
                 GButton(text = "Akses RAW", onClick = onRawAccess)
-                Spacer(Modifier.width(8.dp))
             }
-            GIconButton(icon = GIcon.Refresh, onClick = onRefresh, enabled = !loading)
         }
         Spacer(Modifier.height(metrics.toolbarFade))
     }

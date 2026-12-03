@@ -1,5 +1,6 @@
 package com.sally.gallery
 
+import com.sally.glass.glass
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -36,12 +37,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 /** Ikon buatan sendiri, digambar dengan Canvas (tanpa library ikon). */
-enum class GIcon { Back, Refresh, Open, Play, Pause }
+enum class GIcon { Back, Open, Play, Pause }
 
 @Composable
 fun GalleryIcon(
@@ -62,35 +60,6 @@ fun GalleryIcon(
                     lineTo(w * 0.62f, w * 0.8f)
                 }
                 drawPath(p, color = tint, style = stroke)
-            }
-
-            GIcon.Refresh -> {
-                val r = w * 0.32f
-                val c = w / 2f
-                drawArc(
-                    color = tint,
-                    startAngle = -50f,
-                    sweepAngle = 290f,
-                    useCenter = false,
-                    topLeft = Offset(c - r, c - r),
-                    size = Size(r * 2f, r * 2f),
-                    style = stroke,
-                )
-                // Kepala panah di ujung busur, searah putaran jarum jam.
-                val a = (240f * PI.toFloat()) / 180f
-                val px = c + r * cos(a)
-                val py = c + r * sin(a)
-                val tx = -sin(a)
-                val ty = cos(a)
-                val nx = -ty
-                val ny = tx
-                val head = Path().apply {
-                    moveTo(px + tx * w * 0.16f, py + ty * w * 0.16f)
-                    lineTo(px + nx * w * 0.12f, py + ny * w * 0.12f)
-                    lineTo(px - nx * w * 0.12f, py - ny * w * 0.12f)
-                    close()
-                }
-                drawPath(head, color = tint)
             }
 
             GIcon.Open -> {
@@ -148,7 +117,7 @@ fun GIconButton(
             .size(40.dp)
             .alpha(if (enabled) 1f else 0.4f)
             .clip(CircleShape)
-            .background(if (pressed) c.chipPressed else c.chip)
+            .glass(CircleShape, if (pressed) c.chipPressed else c.chip)
             .clickable(
                 interactionSource = source,
                 indication = null,
@@ -176,7 +145,7 @@ fun GButton(
         text = text,
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(if (pressed) c.accent.copy(alpha = 0.75f) else c.accent)
+            .glass(RoundedCornerShape(50), c.accent.copy(alpha = if (pressed) 0.55f else 0.75f))
             .clickable(interactionSource = source, indication = null, onClick = onClick)
             .padding(horizontal = 28.dp, vertical = 12.dp),
         style = TextStyle(color = Color(0xFF08131C), fontSize = 15.sp, fontWeight = FontWeight.Bold),
