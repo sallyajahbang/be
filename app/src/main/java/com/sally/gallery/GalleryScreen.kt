@@ -1,5 +1,8 @@
 package com.sally.gallery
 
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.BoxScope
 import com.sally.glass.rememberBackdropState
 import com.sally.glass.backdropSource
 import com.sally.glass.LocalBackdrop
@@ -135,6 +138,9 @@ fun GalleryScreen(
     onOpen: (Int) -> Unit,
     onRefresh: () -> Unit,
     onSelectMore: () -> Unit,
+    title: String = "Gallery",
+    onBack: (() -> Unit)? = null,
+    bottomBar: @Composable BoxScope.() -> Unit = {},
 ) {
     val c = galleryColors
     val currentOnOpen by rememberUpdatedState(onOpen)
@@ -144,7 +150,7 @@ fun GalleryScreen(
     val density = LocalDensity.current
     val metrics = uiMetrics()
     val topInsetDp = statusTop + metrics.toolbarHeight + 2.dp
-    val bottomInsetDp = navBottom + 2.dp
+    val bottomInsetDp = navBottom + TabBarSpace
     SideEffect {
         geometry.topInset = with(density) { topInsetDp.roundToPx() }
         geometry.bottomInset = with(density) { bottomInsetDp.roundToPx() }
@@ -221,15 +227,25 @@ fun GalleryScreen(
 
         CompositionLocalProvider(LocalBackdrop provides backdrop) {
             Toolbar(
-                count = data.media.size,
-                loading = loading,
-                failed = error != null,
-                partialAccess = partialAccess,
-                rawMissing = rawMissing,
-                onRawAccess = onRawAccess,
-                onSelectMore = onSelectMore,
+                title = title,
+                subtitle = when {
+                    loading -> "Memuat…"
+                    error != null -> "Gagal memuat ulang"
+                    partialAccess -> "${data.media.size} item · akses sebagian"
+                    else -> "${data.media.size} item"
+                },
+                onBack = onBack,
                 modifier = Modifier.align(Alignment.TopStart),
-            )
+            ) {
+                if (partialAccess) {
+                    GButton(text = "Pilih foto", onClick = onSelectMore)
+                    Spacer(Modifier.width(8.dp))
+                }
+                if (rawMissing) {
+                    GButton(text = "Akses RAW", onClick = onRawAccess)
+                }
+            }
+            bottomBar()
         }
     }
 }
@@ -237,15 +253,12 @@ fun GalleryScreen(
 /** Toolbar: gelap di area status bar, memudar jadi transparan ke bawah. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Toolbar(
-    count: Int,
-    loading: Boolean,
-    failed: Boolean,
-    partialAccess: Boolean,
-    rawMissing: Boolean,
-    onRawAccess: () -> Unit,
-    onSelectMore: () -> Unit,
+fun Toolbar(
+    title: String,
+    subtitle: String,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
 ) {
     val c = galleryColors
     val metrics = uiMetrics()
@@ -266,28 +279,23 @@ private fun Toolbar(
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (onBack != null) {
+                GIconButton(icon = GIcon.Back, onClick = onBack)
+                Spacer(Modifier.width(12.dp))
+            }
             Column(Modifier.weight(1f)) {
                 BasicText(
-                    text = "Gallery",
+                    text = title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = TextStyle(color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold),
                 )
                 BasicText(
-                    text = when {
-                        loading -> "Memuat…"
-                        failed -> "Gagal memuat ulang"
-                        partialAccess -> "$count item · akses sebagian"
-                        else -> "$count item"
-                    },
+                    text = subtitle,
                     style = TextStyle(color = c.textMuted, fontSize = 12.sp),
                 )
             }
-            if (partialAccess) {
-                GButton(text = "Pilih foto", onClick = onSelectMore)
-                Spacer(Modifier.width(8.dp))
-            }
-            if (rawMissing) {
-                GButton(text = "Akses RAW", onClick = onRawAccess)
-            }
+            actions()
         }
         Spacer(Modifier.height(metrics.toolbarFade))
     }
@@ -306,7 +314,7 @@ private fun DateHeader(label: String, metrics: UiMetrics) {
 }
 
 @Composable
-private fun Thumb(item: MediaItem) {
+fun Thumb(item: MediaItem) {
     val c = galleryColors
     val context = LocalContext.current
 

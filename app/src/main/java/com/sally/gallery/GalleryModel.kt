@@ -22,10 +22,30 @@ sealed class GalleryEntry(val key: String, val type: Int) {
  * Daftar media (urut terbaru dulu) beserta daftar baris grid yang sudah disisipi header tanggal.
  * Index grid != index media, jadi ada pemetaan di kedua arah.
  */
+/** Satu folder berisi media. [media] urut terbaru dulu, jadi item pertama dipakai sebagai sampul. */
+class MediaFolder(val path: String, val name: String, val media: List<MediaItem>)
+
+private val INTERNAL_ROOT = Regex("^/storage/emulated/\\d+$")
+
+private fun folderName(path: String): String = when {
+    path.isEmpty() -> "Lainnya"
+    INTERNAL_ROOT.matches(path) -> "Penyimpanan internal"
+    else -> path.substringAfterLast('/')
+}
+
+/** Semua folder, urut berdasarkan nama. Folder bernama sama di lokasi berbeda tetap terpisah. */
+private fun buildFolders(media: List<MediaItem>): List<MediaFolder> =
+    media.groupBy { it.folderPath }
+        .map { (path, items) -> MediaFolder(path, folderName(path), items) }
+        .sortedWith(
+            compareBy<MediaFolder, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.path },
+        )
+
 class GalleryData(
     val media: List<MediaItem>,
     val entries: List<GalleryEntry>,
     private val mediaToEntry: IntArray,
+    val folders: List<MediaFolder> = emptyList(),
 ) {
     fun gridIndexOf(mediaIndex: Int): Int = mediaToEntry.getOrElse(mediaIndex) { 0 }
 
@@ -39,7 +59,7 @@ class GalleryData(
 }
 
 /** Dipanggil di background thread; media harus sudah terurut dari tanggal terbaru. */
-fun buildGalleryData(media: List<MediaItem>): GalleryData {
+fun buildGalleryData(media: List<MediaItem>, withFolders: Boolean = true): GalleryData {
     if (media.isEmpty()) return GalleryData.Empty
 
     val zone = ZoneId.systemDefault()
@@ -66,5 +86,5 @@ fun buildGalleryData(media: List<MediaItem>): GalleryData {
         entries += GalleryEntry.Media(item, i)
     }
     entries += GalleryEntry.Inset(bottom = true)
-    return GalleryData(media, entries, mediaToEntry)
+    return GalleryData(media, entries, mediaToEntry, if (withFolders) buildFolders(media) else emptyList())
 }

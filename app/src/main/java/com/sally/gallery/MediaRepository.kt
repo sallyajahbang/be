@@ -15,6 +15,8 @@ data class MediaItem(
     val kind: MediaKind,
     /** Waktu diambil (ms). Kalau tidak ada: waktu modifikasi, lalu waktu ditambahkan. */
     val dateMillis: Long,
+    /** Path lengkap folder tempat file berada. */
+    val folderPath: String,
 )
 
 fun MediaKind.label(): String? = when (this) {
@@ -52,6 +54,9 @@ object MediaRepository {
         val addedCol = MediaStore.Files.FileColumns.DATE_ADDED
         val modifiedCol = MediaStore.Files.FileColumns.DATE_MODIFIED
         val takenCol = MediaStore.Images.ImageColumns.DATE_TAKEN
+        // Deprecated untuk membuka file, tapi masih cara paling seragam (API 26+) untuk tahu foldernya.
+        @Suppress("DEPRECATION")
+        val dataCol = MediaStore.Files.FileColumns.DATA
 
         val projection = buildList {
             add(idCol)
@@ -59,6 +64,7 @@ object MediaRepository {
             add(mimeCol)
             add(addedCol)
             add(modifiedCol)
+            add(dataCol)
             if (withTaken) add(takenCol)
         }.toTypedArray()
 
@@ -81,6 +87,7 @@ object MediaRepository {
             val mimeIdx = cursor.getColumnIndexOrThrow(mimeCol)
             val addedIdx = cursor.getColumnIndexOrThrow(addedCol)
             val modifiedIdx = cursor.getColumnIndexOrThrow(modifiedCol)
+            val dataIdx = cursor.getColumnIndexOrThrow(dataCol)
             val takenIdx = if (withTaken) cursor.getColumnIndexOrThrow(takenCol) else -1
 
             while (cursor.moveToNext()) {
@@ -105,6 +112,7 @@ object MediaRepository {
                     mime = mime,
                     kind = kind,
                     dateMillis = date,
+                    folderPath = cursor.getString(dataIdx)?.substringBeforeLast('/', "").orEmpty(),
                 )
             }
         }

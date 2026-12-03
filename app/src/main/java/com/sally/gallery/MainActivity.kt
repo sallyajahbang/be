@@ -1,5 +1,10 @@
 package com.sally.gallery
 
+import androidx.compose.ui.Alignment
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.BoxScope
+import androidx.activity.compose.BackHandler
 import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -119,52 +124,104 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
         }
     }
 
+    val folder = vm.openFolder?.let { path -> data.folders.firstOrNull { it.path == path } }
+    val folderData = remember(folder) {
+        folder?.let { buildGalleryData(it.media, withFolders = false) } ?: GalleryData.Empty
+    }
+    val folderListState = rememberLazyGridState()
+    // Tiap folder punya posisi scroll sendiri, mulai dari atas.
+    val folderGridState = key(vm.openFolder) { rememberLazyGridState() }
+    val folderGeometry = remember(folderGridState) { GridGeometry(folderGridState) }
+
+    val inFolder = vm.tab == GalleryTab.FOLDERS && folder != null
+    val shown = if (inFolder) folderData else data
+    val shownGeometry = if (inFolder) folderGeometry else geometry
+    val currentShown by rememberUpdatedState(shown)
+    val currentGeometry by rememberUpdatedState(shownGeometry)
+
+    // Didaftarkan sebelum viewer, jadi tombol kembali di viewer tetap diproses lebih dulu.
+    BackHandler(enabled = vm.tab == GalleryTab.FOLDERS) {
+        if (vm.openFolder != null) vm.openFolder = null else vm.tab = GalleryTab.PHOTOS
+    }
+
+    val open: (Int) -> Unit = { gridIndex ->
+        // Tap di header tanggal diabaikan (mediaIndex = -1).
+        val mediaIndex = currentShown.mediaIndexAt(gridIndex)
+        if (mediaIndex >= 0) {
+            vm.session = ViewerSession(
+                currentShown.media[mediaIndex].id,
+                mediaIndex,
+                currentGeometry.cellRect(gridIndex) ?: Rect.Zero,
+            )
+        }
+    }
+    val refresh: () -> Unit = {
+        Thumbs.clearFailures()
+        vm.reload()
+    }
+    val tabBar: @Composable BoxScope.() -> Unit = {
+        GalleryTabBar(
+            selected = vm.tab,
+            onSelect = { tab ->
+                // Mengetuk tab Folder saat sudah di sana kembali ke daftar folder.
+                if (tab == GalleryTab.FOLDERS && vm.tab == tab) vm.openFolder = null
+                vm.tab = tab
+            },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+
     Box(Modifier.fillMaxSize().background(c.background)) {
         if (vm.access == MediaAccess.NONE) {
             PermissionScreen(
                 onRequest = { requestPermission.launch(mediaPermissions()) },
             )
         } else {
-            GalleryScreen(
-                data = data,
-                loading = vm.loading,
-                error = vm.error,
-                partialAccess = vm.access == MediaAccess.PARTIAL,
-                rawMissing = vm.rawMissing,
-                onRawAccess = { openRawAccessSettings(context) },
-                gridState = gridState,
-                geometry = geometry,
-                onOpen = { gridIndex ->
-                    // Tap di header tanggal diabaikan (mediaIndex = -1).
-                    val mediaIndex = data.mediaIndexAt(gridIndex)
-                    if (mediaIndex >= 0) {
-                        vm.session = ViewerSession(
-                            data.media[mediaIndex].id,
-                            mediaIndex,
-                            geometry.cellRect(gridIndex) ?: Rect.Zero,
-                        )
-                    }
-                },
-                onRefresh = {
-                    Thumbs.clearFailures()
-                    vm.reload()
-                },
-                onSelectMore = { requestPermission.launch(mediaPermissions()) },
-            )
+            if (vm.tab == GalleryTab.FOLDERS && folder == null) {
+                FolderScreen(
+                    folders = data.folders,
+                    loading = vm.loading,
+                    error = vm.error,
+                    gridState = folderListState,
+                    onOpen = { vm.openFolder = it.path },
+                    onRetry = refresh,
+                    bottomBar = tabBar,
+                )
+            } else {
+                // key: grid semua foto dan grid folder tidak saling memakai ulang state.
+                key(inFolder) {
+                    GalleryScreen(
+                        data = shown,
+                        loading = vm.loading,
+                        error = vm.error,
+                        partialAccess = vm.access == MediaAccess.PARTIAL,
+                        rawMissing = vm.rawMissing,
+                        onRawAccess = { openRawAccessSettings(context) },
+                        gridState = if (inFolder) folderGridState else gridState,
+                        geometry = shownGeometry,
+                        onOpen = open,
+                        onRefresh = refresh,
+                        onSelectMore = { requestPermission.launch(mediaPermissions()) },
+                        title = if (inFolder) folder?.name.orEmpty() else "Gallery",
+                        onBack = if (inFolder) ({ vm.openFolder = null }) else null,
+                        bottomBar = tabBar,
+                    )
+                }
+            }
 
             val s = vm.session
-            if (s != null && data.media.isNotEmpty()) {
+            if (s != null && shown.media.isNotEmpty()) {
                 // Dicari lewat id karena index bergeser saat daftar dimuat ulang.
-                val startIndex = remember(data, s) {
-                    data.media.indexOfFirst { it.id == s.mediaId }
-                        .takeIf { it >= 0 } ?: s.index.coerceIn(0, data.media.lastIndex)
+                val startIndex = remember(shown, s) {
+                    shown.media.indexOfFirst { it.id == s.mediaId }
+                        .takeIf { it >= 0 } ?: s.index.coerceIn(0, shown.media.lastIndex)
                 }
                 ViewerScreen(
-                    items = data.media,
+                    items = shown.media,
                     startIndex = startIndex,
                     startRect = s.startRect,
                     loader = loader,
-                    resolveCellRect = { mediaIndex -> geometry.revealRect(vm.data.gridIndexOf(mediaIndex)) },
+                    resolveCellRect = { mediaIndex -> currentGeometry.revealRect(currentShown.gridIndexOf(mediaIndex)) },
                     onPageChanged = { index, id ->
                         vm.session = vm.session?.copy(mediaId = id, index = index)
                     },

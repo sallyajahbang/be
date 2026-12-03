@@ -37,6 +37,9 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     var error by mutableStateOf<String?>(null)
         private set
     var session by mutableStateOf<ViewerSession?>(null)
+    var tab by mutableStateOf(GalleryTab.PHOTOS)
+    /** Path folder yang sedang dibuka di tab Folder; null = daftar folder. */
+    var openFolder by mutableStateOf<String?>(null)
 
     private val requests = Channel<Unit>(Channel.CONFLATED)
 
@@ -92,6 +95,11 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
             }
             error = null
             if (data.media.isEmpty()) session = null
+            // Folder yang sedang dibuka sudah kosong/terhapus: kembali ke daftar folder.
+            if (openFolder != null && data.folders.none { it.path == openFolder }) {
+                openFolder = null
+                session = null
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
