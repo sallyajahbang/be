@@ -19,18 +19,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.core.content.ContextCompat
 import coil.ImageLoader
 import coil.decode.GifDecoder
 import coil.decode.VideoFrameDecoder
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val PREFS_NAME = "gallery_prefs"
@@ -67,6 +64,9 @@ private fun hasMediaPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
+/** Media yang sedang dibuka di viewer + posisi sel grid-nya (px, koordinat layar) sebagai titik awal animasi. */
+private class ViewerSession(val index: Int, val startRect: Rect)
+
 @Composable
 private fun GalleryApp(context: Context) {
     val c = galleryColors
@@ -80,21 +80,22 @@ private fun GalleryApp(context: Context) {
             .build()
     }
 
-    // Posisi scroll terakhir: dibaca sekali saat app dibuka, disimpan setiap kali berubah.
+    // Posisi scroll terakhir: dibaca sekali saat app dibuka.
     val prefs = remember { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     val savedIndex = remember { prefs.getInt(KEY_INDEX, 0) }
     val savedOffset = remember { prefs.getInt(KEY_OFFSET, 0) }
 
-    // State grid dipegang di sini (bukan di GalleryScreen), supaya tidak hilang saat viewer dibuka.
+    // State grid dipegang di sini, dan grid tetap terkomposisi di bawah viewer,
+    // jadi posisi scroll tidak hilang dan animasi tutup punya sel tujuan.
     val gridState = rememberLazyGridState()
-    val scope = rememberCoroutineScope()
+    val geometry = remember(gridState) { GridGeometry(gridState) }
     var restored by remember { mutableStateOf(false) }
 
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
     var loading by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
     var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
-    var viewerIndex by rememberSaveable { mutableStateOf(-1) }
+    var session by remember { mutableStateOf<ViewerSession?>(null) }
 
     val requestPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -122,41 +123,52 @@ private fun GalleryApp(context: Context) {
         }
     }
 
-    // Simpan posisi scroll. Baru aktif setelah dipulihkan, supaya nilai lama tidak tertimpa.
+    // Simpan posisi hanya saat scroll berhenti (bukan tiap frame, supaya scroll tidak berat).
     LaunchedEffect(restored) {
         if (restored) {
-            snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
-                .distinctUntilChanged()
-                .collect { (index, offset) ->
-                    prefs.edit().putInt(KEY_INDEX, index).putInt(KEY_OFFSET, offset).apply()
+            snapshotFlow { gridState.isScrollInProgress }
+                .collect { scrolling ->
+                    if (!scrolling) {
+                        prefs.edit()
+                            .putInt(KEY_INDEX, gridState.firstVisibleItemIndex)
+                            .putInt(KEY_OFFSET, gridState.firstVisibleItemScrollOffset)
+                            .apply()
+                    }
                 }
         }
     }
 
     Box(Modifier.fillMaxSize().background(c.background)) {
-        when {
-            !granted -> PermissionScreen(
+        if (!granted) {
+            PermissionScreen(
                 onRequest = { requestPermission.launch(mediaPermissions()) },
             )
-
-            viewerIndex in items.indices -> ViewerScreen(
-                items = items,
-                startIndex = viewerIndex,
-                loader = loader,
-                onBack = { index ->
-                    viewerIndex = -1
-                    // Grid langsung scroll ke foto terakhir yang dibuka di viewer.
-                    scope.launch { gridState.scrollToItem(index) }
-                },
-            )
-
-            else -> GalleryScreen(
+        } else {
+            GalleryScreen(
                 items = items,
                 loading = loading,
                 gridState = gridState,
-                onOpen = { viewerIndex = it },
-                onRefresh = { reloadKey++ },
+                geometry = geometry,
+                onOpen = { index ->
+                    session = ViewerSession(index, geometry.cellRect(index) ?: Rect.Zero)
+                },
+                onRefresh = {
+                    Thumbs.clearFailures()
+                    reloadKey++
+                },
             )
+
+            val s = session
+            if (s != null && s.index in items.indices) {
+                ViewerScreen(
+                    items = items,
+                    startIndex = s.index,
+                    startRect = s.startRect,
+                    loader = loader,
+                    resolveCellRect = { index -> geometry.revealRect(index) },
+                    onClosed = { session = null },
+                )
+            }
         }
     }
 }

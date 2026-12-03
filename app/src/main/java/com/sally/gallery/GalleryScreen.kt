@@ -1,15 +1,9 @@
 package com.sally.gallery
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
-import android.net.Uri
-import android.os.Build
-import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,39 +18,52 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
-/** Ukuran sisi terpanjang thumbnail dalam px. Makin kecil makin ringan dan halus saat scroll. */
-private const val THUMB_PX = 200
+/**
+ * Menghitung posisi sel grid di koordinat layar (root), untuk animasi transisi.
+ * Dibaca dari layoutInfo saja, jadi tidak ada callback posisi per item saat scroll.
+ */
+class GridGeometry(private val state: LazyGridState) {
+    /** Pojok kiri atas grid di koordinat root. */
+    var origin: Offset = Offset.Zero
 
-/** Cache thumbnail di memori supaya scroll balik ke atas tidak memuat ulang. */
-private object ThumbCache {
-    private val cache = object : LruCache<String, Bitmap>(
-        (Runtime.getRuntime().maxMemory() / 8 / 1024).toInt(),
-    ) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    fun cellRect(index: Int, fullyVisible: Boolean = false): Rect? {
+        val layout = state.layoutInfo
+        val info = layout.visibleItemsInfo.firstOrNull { it.index == index } ?: return null
+        val top = info.offset.y
+        val bottom = top + info.size.height
+        if (fullyVisible && (top < 0 || bottom > layout.viewportSize.height)) return null
+        val left = origin.x + info.offset.x
+        return Rect(left, origin.y + top, left + info.size.width, origin.y + bottom)
     }
 
-    fun get(key: String): Bitmap? = cache.get(key)
-    fun put(key: String, bitmap: Bitmap) {
-        cache.put(key, bitmap)
+    /** Rect sel untuk index; kalau belum terlihat penuh, grid di-scroll dulu ke sana. */
+    suspend fun revealRect(index: Int): Rect? {
+        cellRect(index, fullyVisible = true)?.let { return it }
+        state.scrollToItem(index)
+        return cellRect(index)
     }
 }
 
@@ -64,6 +71,15 @@ private sealed class ThumbState {
     data object Loading : ThumbState()
     class Ready(val bitmap: ImageBitmap) : ThumbState()
     data object Failed : ThumbState()
+}
+
+private fun initialThumbState(item: MediaItem): ThumbState {
+    val cached = Thumbs.peek(item)
+    return when {
+        cached != null -> ThumbState.Ready(cached.asImageBitmap())
+        Thumbs.hasFailed(item) -> ThumbState.Failed
+        else -> ThumbState.Loading
+    }
 }
 
 @Composable
@@ -93,10 +109,13 @@ fun GalleryScreen(
     items: List<MediaItem>,
     loading: Boolean,
     gridState: LazyGridState,
+    geometry: GridGeometry,
     onOpen: (Int) -> Unit,
     onRefresh: () -> Unit,
 ) {
     val c = galleryColors
+    val currentOnOpen by rememberUpdatedState(onOpen)
+
     Column(Modifier.fillMaxSize()) {
         Row(
             Modifier
@@ -130,17 +149,32 @@ fun GalleryScreen(
             LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 state = gridState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .onGloballyPositioned { geometry.origin = it.positionInRoot() }
+                    // Satu detektor tap untuk seluruh grid, bukan satu handler per item.
+                    .pointerInput(gridState) {
+                        detectTapGestures(
+                            onTap = { pos ->
+                                val hit = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    pos.x >= info.offset.x && pos.x < info.offset.x + info.size.width &&
+                                        pos.y >= info.offset.y && pos.y < info.offset.y + info.size.height
+                                }
+                                if (hit != null) currentOnOpen(hit.index)
+                            },
+                        )
+                    },
                 contentPadding = PaddingValues(2.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                itemsIndexed(
+                gridItems(
                     items,
-                    key = { _, item -> item.id },
-                    contentType = { _, item -> item.kind },
-                ) { index, item ->
-                    Thumb(item = item, onClick = { onOpen(index) })
+                    key = { item -> item.id },
+                    contentType = { item -> item.kind },
+                ) { item ->
+                    Thumb(item)
                 }
             }
         }
@@ -148,12 +182,15 @@ fun GalleryScreen(
 }
 
 @Composable
-private fun Thumb(item: MediaItem, onClick: () -> Unit) {
+private fun Thumb(item: MediaItem) {
     val c = galleryColors
     val context = LocalContext.current
-    val state by produceState<ThumbState>(ThumbState.Loading, item.uri) {
-        value = withContext(Dispatchers.IO) {
-            loadThumb(context, item)?.let { ThumbState.Ready(it.asImageBitmap()) } ?: ThumbState.Failed
+
+    // Nilai awal diambil sinkron dari cache, jadi scroll balik tidak berkedip dan tidak memulai decode.
+    val state by produceState(initialThumbState(item), item.uri) {
+        if (value is ThumbState.Loading) {
+            value = Thumbs.load(context, item)?.let { ThumbState.Ready(it.asImageBitmap()) }
+                ?: ThumbState.Failed
         }
     }
 
@@ -161,8 +198,7 @@ private fun Thumb(item: MediaItem, onClick: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .aspectRatio(1f)
-            .background(c.surface)
-            .clickable(onClick = onClick),
+            .background(c.surface),
     ) {
         when (val s = state) {
             is ThumbState.Ready -> Image(
@@ -193,67 +229,5 @@ private fun Thumb(item: MediaItem, onClick: () -> Unit) {
                 )
             }
         }
-    }
-}
-
-/** Mengembalikan thumbnail statis (frame pertama untuk GIF), atau null kalau gagal. */
-private fun loadThumb(context: Context, item: MediaItem): Bitmap? {
-    val key = item.uri.toString()
-    ThumbCache.get(key)?.let { return it }
-
-    val bitmap = if (item.kind == MediaKind.VIDEO) {
-        videoThumb(context, item.uri)
-    } else {
-        imageThumb(context, item.uri)
-    }
-    if (bitmap != null) ThumbCache.put(key, bitmap)
-    return bitmap
-}
-
-/** Gambar, GIF (frame pertama), dan RAW yang bisa dibaca BitmapFactory. Di-decode dengan sample size supaya kecil. */
-private fun imageThumb(context: Context, uri: Uri): Bitmap? {
-    return try {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= THUMB_PX && bounds.outHeight / (sample * 2) >= THUMB_PX) {
-            sample *= 2
-        }
-
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
-        }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
-    } catch (e: Exception) {
-        null
-    }
-}
-
-/** Frame pertama video, sudah di-scale ke ukuran thumbnail. */
-private fun videoThumb(context: Context, uri: Uri): Bitmap? {
-    val retriever = MediaMetadataRetriever()
-    return try {
-        retriever.setDataSource(context, uri)
-        val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-        val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-
-        if (w > 0 && h > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            val scale = THUMB_PX.toFloat() / maxOf(w, h)
-            retriever.getScaledFrameAtTime(
-                0L,
-                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                (w * scale).toInt().coerceAtLeast(1),
-                (h * scale).toInt().coerceAtLeast(1),
-            )
-        } else {
-            retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-        }
-    } catch (e: Exception) {
-        null
-    } finally {
-        retriever.release()
     }
 }
