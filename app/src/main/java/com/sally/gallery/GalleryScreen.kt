@@ -51,8 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-private val ToolbarHeight = 56.dp
-
 /** Jeda sebelum thumbnail yang belum ada di cache mulai di-decode. Item yang keburu lewat dari layar dibatalkan. */
 private const val DECODE_DELAY_MS = 100L
 
@@ -106,7 +104,7 @@ private fun initialThumbState(item: MediaItem): ThumbState {
 @Composable
 fun PermissionScreen(onRequest: () -> Unit) {
     val c = galleryColors
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().sideInsetsPadding().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             BasicText(
                 text = "Gallery butuh izin akses media",
@@ -124,6 +122,8 @@ fun GalleryScreen(
     loading: Boolean,
     error: String?,
     partialAccess: Boolean,
+    rawMissing: Boolean,
+    onRawAccess: () -> Unit,
     gridState: LazyGridState,
     geometry: GridGeometry,
     onOpen: (Int) -> Unit,
@@ -136,7 +136,8 @@ fun GalleryScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val entries = data.entries
     val density = LocalDensity.current
-    val topInsetDp = statusTop + ToolbarHeight + 2.dp
+    val metrics = uiMetrics()
+    val topInsetDp = statusTop + metrics.toolbarHeight + 2.dp
     val bottomInsetDp = navBottom + 2.dp
     SideEffect {
         geometry.topInset = with(density) { topInsetDp.roundToPx() }
@@ -166,10 +167,11 @@ fun GalleryScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Fixed(metrics.columns),
                 state = gridState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .sideInsetsPadding()
                     .onGloballyPositioned { geometry.origin = it.positionInRoot() }
                     // Satu detektor tap untuk seluruh grid, bukan satu handler per item.
                     .pointerInput(gridState) {
@@ -196,7 +198,7 @@ fun GalleryScreen(
                     contentType = { index -> entries[index].type },
                 ) { index ->
                     when (val entry = entries[index]) {
-                        is GalleryEntry.Header -> DateHeader(entry.label)
+                        is GalleryEntry.Header -> DateHeader(entry.label, metrics)
                         is GalleryEntry.Media -> Thumb(entry.item)
                         is GalleryEntry.Inset -> Spacer(
                             Modifier.height(if (entry.bottom) bottomInsetDp else topInsetDp),
@@ -211,6 +213,8 @@ fun GalleryScreen(
             loading = loading,
             failed = error != null,
             partialAccess = partialAccess,
+            rawMissing = rawMissing,
+            onRawAccess = onRawAccess,
             onRefresh = onRefresh,
             onSelectMore = onSelectMore,
             modifier = Modifier.align(Alignment.TopStart),
@@ -225,11 +229,14 @@ private fun Toolbar(
     loading: Boolean,
     failed: Boolean,
     partialAccess: Boolean,
+    rawMissing: Boolean,
+    onRawAccess: () -> Unit,
     onRefresh: () -> Unit,
     onSelectMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = galleryColors
+    val metrics = uiMetrics()
     Column(
         modifier
             .fillMaxWidth()
@@ -242,7 +249,8 @@ private fun Toolbar(
         Row(
             Modifier
                 .statusBarsPadding()
-                .height(ToolbarHeight)
+                .sideInsetsPadding()
+                .height(metrics.toolbarHeight)
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -265,20 +273,24 @@ private fun Toolbar(
                 GButton(text = "Pilih foto", onClick = onSelectMore)
                 Spacer(Modifier.width(8.dp))
             }
+            if (rawMissing) {
+                GButton(text = "Akses RAW", onClick = onRawAccess)
+                Spacer(Modifier.width(8.dp))
+            }
             GIconButton(icon = GIcon.Refresh, onClick = onRefresh, enabled = !loading)
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(metrics.toolbarFade))
     }
 }
 
 @Composable
-private fun DateHeader(label: String) {
+private fun DateHeader(label: String, metrics: UiMetrics) {
     val c = galleryColors
     BasicText(
         text = label,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, end = 12.dp, top = 18.dp, bottom = 8.dp),
+            .padding(start = 12.dp, end = 12.dp, top = metrics.headerTop, bottom = metrics.headerBottom),
         style = TextStyle(color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
     )
 }

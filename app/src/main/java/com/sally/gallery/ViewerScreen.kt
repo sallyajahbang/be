@@ -1,10 +1,12 @@
 package com.sally.gallery
 
+import kotlinx.coroutines.delay
 import android.content.Context
 import android.content.Intent
 import android.media.MediaPlayer
 import android.net.Uri
-import android.widget.MediaController
+import android.view.Gravity
+import android.widget.FrameLayout
 import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
@@ -336,7 +338,7 @@ fun ViewerScreen(
                     VideoPage(
                         item = item,
                         active = pagerVisible && isCurrent,
-                        controlsVisible = barsVisible,
+                        controlsVisible = pagerVisible && barsVisible && !transform.dragging,
                     )
                 } else {
                     ImagePage(item = item, loader = loader)
@@ -369,7 +371,8 @@ fun ViewerScreen(
                 Row(
                     Modifier
                         .statusBarsPadding()
-                        .height(56.dp)
+                        .sideInsetsPadding()
+                        .height(uiMetrics().toolbarHeight)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -392,7 +395,7 @@ fun ViewerScreen(
                         onClick = { openWithOtherApp(context, current) },
                     )
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(uiMetrics().toolbarFade))
             }
         }
     }
@@ -711,12 +714,28 @@ private fun VideoPage(item: MediaItem, active: Boolean, controlsVisible: Boolean
     val playWhenReady = rememberSaveable(item.id) { mutableStateOf(true) }
     val playback = remember(item.id) { Playback(positionMs, playWhenReady) }
 
+    var player by remember(item.id) { mutableStateOf<VideoView?>(null) }
+    var durationMs by remember(item.id) { mutableIntStateOf(0) }
+    var shownMs by remember(item.id) { mutableIntStateOf(positionMs.intValue) }
+    var scrubbing by remember(item.id) { mutableStateOf(false) }
+
+    LaunchedEffect(player) {
+        val view = player ?: return@LaunchedEffect
+        while (true) {
+            if (view.duration > 0) {
+                durationMs = view.duration
+                if (!scrubbing) shownMs = view.currentPosition
+            }
+            delay(200)
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         if (active) {
             VideoPlayer(
                 uri = item.uri,
                 playback = playback,
-                controlsVisible = controlsVisible,
+                onPlayer = { player = it },
                 onRendered = { rendered = true },
             )
         }
@@ -736,6 +755,27 @@ private fun VideoPage(item: MediaItem, active: Boolean, controlsVisible: Boolean
                     }
                 },
         )
+        if (active && controlsVisible && durationMs > 0) {
+            VideoControls(
+                playing = playback.playWhenReady,
+                positionMs = shownMs,
+                durationMs = durationMs,
+                onToggle = {
+                    player?.let { view ->
+                        playback.playWhenReady = !playback.playWhenReady
+                        if (playback.playWhenReady) view.start() else view.pause()
+                    }
+                },
+                onScrub = { ms ->
+                    scrubbing = true
+                    shownMs = ms
+                    playback.positionMs = ms
+                    player?.seekTo(ms)
+                },
+                onScrubEnd = { scrubbing = false },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 }
 
@@ -743,10 +783,10 @@ private fun VideoPage(item: MediaItem, active: Boolean, controlsVisible: Boolean
 private fun VideoPlayer(
     uri: Uri,
     playback: Playback,
-    controlsVisible: Boolean,
+    onPlayer: (VideoView?) -> Unit,
     onRendered: () -> Unit,
 ) {
-    val controls by rememberUpdatedState(controlsVisible)
+    val currentOnPlayer by rememberUpdatedState(onPlayer)
     val rendered by rememberUpdatedState(onRendered)
 
     var player by remember { mutableStateOf<VideoView?>(null) }
@@ -783,11 +823,7 @@ private fun VideoPlayer(
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
-            VideoView(ctx).apply {
-                val mc = MediaController(ctx)
-                mc.setAnchorView(this)
-                setMediaController(mc)
-                tag = mc
+            val video = VideoView(ctx).apply {
                 setVideoURI(uri)
                 setOnInfoListener { _, what, _ ->
                     if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) rendered()
@@ -798,7 +834,6 @@ private fun VideoPlayer(
                     mp.isLooping = false
                     if (playback.positionMs > 0) seekTo(playback.positionMs)
                     if (playback.playWhenReady) start()
-                    if (controls) mc.show(0)
                     // Cadangan kalau perangkat tidak mengirim event RENDERING_START.
                     postDelayed({ rendered() }, 700)
                 }
@@ -808,19 +843,26 @@ private fun VideoPlayer(
                 }
                 requestFocus()
                 player = this
+                currentOnPlayer(this)
+            }
+            // VideoView mengecil mengikuti rasio video; FrameLayout menjaganya tetap di tengah.
+            FrameLayout(ctx).apply {
+                addView(
+                    video,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        Gravity.CENTER,
+                    ),
+                )
             }
         },
-        update = { view ->
-            val mc = view.tag as? MediaController
-            if (mc != null && view.duration > 0) {
-                if (controlsVisible) mc.show(0) else mc.hide()
-            }
-        },
-        onRelease = { view ->
+        onRelease = { frame ->
+            val view = frame.getChildAt(0) as VideoView
             savePosition(view)
-            (view.tag as? MediaController)?.hide()
             view.stopPlayback()
             player = null
+            currentOnPlayer(null)
         },
     )
 }

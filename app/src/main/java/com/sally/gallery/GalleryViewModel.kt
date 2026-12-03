@@ -28,6 +28,8 @@ data class ViewerSession(val mediaId: Long, val index: Int, val startRect: Rect)
 class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     var access by mutableStateOf(mediaAccess(app))
         private set
+    var rawMissing by mutableStateOf(missingRawAccess())
+        private set
     var data by mutableStateOf(GalleryData.Empty)
         private set
     var loading by mutableStateOf(false)
@@ -69,8 +71,10 @@ class GalleryViewModel(app: Application) : AndroidViewModel(app) {
     /** Dipanggil saat app kembali aktif atau setelah dialog izin: izin bisa saja berubah. */
     fun syncAccess(forceReload: Boolean = false) {
         val now = mediaAccess(getApplication())
-        val changed = now != access
+        val rawNow = missingRawAccess()
+        val changed = now != access || rawNow != rawMissing
         access = now
+        rawMissing = rawNow
         // Pada akses sebagian, pilihan foto bisa berubah tanpa status izinnya berubah.
         if (changed || forceReload || now == MediaAccess.PARTIAL) reload()
     }

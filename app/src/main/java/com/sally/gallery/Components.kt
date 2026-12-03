@@ -41,7 +41,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Ikon buatan sendiri, digambar dengan Canvas (tanpa library ikon). */
-enum class GIcon { Back, Refresh, Open, Play }
+enum class GIcon { Back, Refresh, Open, Play, Pause }
 
 @Composable
 fun GalleryIcon(
@@ -109,6 +109,13 @@ fun GalleryIcon(
                     lineTo(w * 0.84f, w * 0.4f)
                 }
                 drawPath(arrow, color = tint, style = stroke)
+            }
+
+            GIcon.Pause -> {
+                val bar = Size(w * 0.2f, w * 0.68f)
+                val radius = CornerRadius(w * 0.05f)
+                drawRoundRect(tint, Offset(w * 0.22f, w * 0.16f), bar, radius)
+                drawRoundRect(tint, Offset(w * 0.58f, w * 0.16f), bar, radius)
             }
 
             GIcon.Play -> {

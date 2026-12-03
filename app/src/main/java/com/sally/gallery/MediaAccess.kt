@@ -2,8 +2,12 @@ package com.sally.gallery
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 
 /** PARTIAL = Android 14+, user hanya memilih sebagian foto/video. */
@@ -35,5 +39,25 @@ fun mediaAccess(context: Context): MediaAccess {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
             granted(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) -> MediaAccess.PARTIAL
         else -> MediaAccess.NONE
+    }
+}
+
+/** Android 11+ tanpa "akses semua file": file non-media (sebagian RAW) tidak terlihat. */
+fun missingRawAccess(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
+
+/** Membuka halaman Pengaturan "akses semua file"; halaman umum dipakai kalau halaman per-app tidak ada. */
+fun openRawAccessSettings(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+    val intents = listOf(
+        Intent(
+            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            Uri.fromParts("package", context.packageName, null),
+        ),
+        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+    )
+    for (intent in intents) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
     }
 }

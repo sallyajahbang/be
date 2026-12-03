@@ -130,6 +130,8 @@ private fun GalleryApp(context: Context, vm: GalleryViewModel) {
                 loading = vm.loading,
                 error = vm.error,
                 partialAccess = vm.access == MediaAccess.PARTIAL,
+                rawMissing = vm.rawMissing,
+                onRawAccess = { openRawAccessSettings(context) },
                 gridState = gridState,
                 geometry = geometry,
                 onOpen = { gridIndex ->
