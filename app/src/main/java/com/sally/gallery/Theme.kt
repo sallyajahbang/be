@@ -6,7 +6,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
-/** Custom, hand-made palette (not Material). */
+/** Palet warna buatan sendiri (bukan Material). */
 @Immutable
 data class GalleryColors(
     val background: Color,
@@ -14,6 +14,9 @@ data class GalleryColors(
     val text: Color,
     val textMuted: Color,
     val accent: Color,
+    /** Latar tombol ikon (translusen) dan saat ditekan. */
+    val chip: Color,
+    val chipPressed: Color,
 )
 
 val DarkGalleryColors = GalleryColors(
@@ -22,6 +25,8 @@ val DarkGalleryColors = GalleryColors(
     text = Color(0xFFEDEFF3),
     textMuted = Color(0xFF8A90A0),
     accent = Color(0xFF7CC4FF),
+    chip = Color(0x26FFFFFF),
+    chipPressed = Color(0x4DFFFFFF),
 )
 
 private val LocalGalleryColors = staticCompositionLocalOf { DarkGalleryColors }

@@ -6,8 +6,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -31,12 +33,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private const val PREFS_NAME = "gallery_prefs"
-private const val KEY_INDEX = "grid_index"
-private const val KEY_OFFSET = "grid_offset"
+private const val KEY_INDEX = "grid_index_v2"
+private const val KEY_OFFSET = "grid_offset_v2"
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Status bar dan navigation bar transparan; konten (dan gradient toolbar) digambar sampai ke belakangnya.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         setContent {
             GalleryTheme {
                 GalleryApp(context = applicationContext)
@@ -64,7 +71,7 @@ private fun hasMediaPermission(context: Context): Boolean =
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
-/** Media yang sedang dibuka di viewer + posisi sel grid-nya (px, koordinat layar) sebagai titik awal animasi. */
+/** Media yang sedang dibuka di viewer (index media) + posisi sel grid-nya (px, koordinat layar) sebagai titik awal animasi. */
 private class ViewerSession(val index: Int, val startRect: Rect)
 
 @Composable
@@ -94,7 +101,7 @@ private fun GalleryApp(context: Context) {
     var granted by remember { mutableStateOf(hasMediaPermission(context)) }
     var loading by remember { mutableStateOf(false) }
     var reloadKey by remember { mutableIntStateOf(0) }
-    var items by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var data by remember { mutableStateOf(GalleryData.Empty) }
     var session by remember { mutableStateOf<ViewerSession?>(null) }
 
     val requestPermission = rememberLauncherForActivityResult(
@@ -110,15 +117,18 @@ private fun GalleryApp(context: Context) {
     LaunchedEffect(granted, reloadKey) {
         if (granted) {
             loading = true
-            items = withContext(Dispatchers.IO) { MediaRepository.load(context) }
+            data = withContext(Dispatchers.IO) {
+                runCatching { buildGalleryData(MediaRepository.load(context)) }
+                    .getOrDefault(GalleryData.Empty)
+            }
             loading = false
         }
     }
 
     // Pulihkan posisi scroll setelah daftar media termuat.
-    LaunchedEffect(items) {
-        if (items.isNotEmpty() && !restored) {
-            gridState.scrollToItem(savedIndex.coerceAtMost(items.lastIndex), savedOffset)
+    LaunchedEffect(data) {
+        if (data.entries.isNotEmpty() && !restored) {
+            gridState.scrollToItem(savedIndex.coerceAtMost(data.entries.lastIndex), savedOffset)
             restored = true
         }
     }
@@ -145,12 +155,16 @@ private fun GalleryApp(context: Context) {
             )
         } else {
             GalleryScreen(
-                items = items,
+                data = data,
                 loading = loading,
                 gridState = gridState,
                 geometry = geometry,
-                onOpen = { index ->
-                    session = ViewerSession(index, geometry.cellRect(index) ?: Rect.Zero)
+                onOpen = { gridIndex ->
+                    // Tap di header tanggal diabaikan (mediaIndex = -1).
+                    val mediaIndex = data.mediaIndexAt(gridIndex)
+                    if (mediaIndex >= 0) {
+                        session = ViewerSession(mediaIndex, geometry.cellRect(gridIndex) ?: Rect.Zero)
+                    }
                 },
                 onRefresh = {
                     Thumbs.clearFailures()
@@ -159,13 +173,13 @@ private fun GalleryApp(context: Context) {
             )
 
             val s = session
-            if (s != null && s.index in items.indices) {
+            if (s != null && s.index in data.media.indices) {
                 ViewerScreen(
-                    items = items,
+                    items = data.media,
                     startIndex = s.index,
                     startRect = s.startRect,
                     loader = loader,
-                    resolveCellRect = { index -> geometry.revealRect(index) },
+                    resolveCellRect = { mediaIndex -> geometry.revealRect(data.gridIndexOf(mediaIndex)) },
                     onClosed = { session = null },
                 )
             }

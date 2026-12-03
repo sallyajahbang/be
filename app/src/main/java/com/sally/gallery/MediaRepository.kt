@@ -13,6 +13,8 @@ data class MediaItem(
     val name: String,
     val mime: String?,
     val kind: MediaKind,
+    /** Waktu diambil (ms). Kalau tidak ada: waktu modifikasi, lalu waktu ditambahkan. */
+    val dateMillis: Long,
 )
 
 fun MediaKind.label(): String? = when (this) {
@@ -28,18 +30,39 @@ object MediaRepository {
         "dng", "cr2", "cr3", "nef", "arw", "orf", "rw2", "raf", "pef", "srw",
     )
 
-    /** Loads images, GIFs, videos and RAW files from MediaStore, newest first. */
+    /** Memuat gambar, GIF, video, dan RAW dari MediaStore, diurutkan dari tanggal diambil terbaru. */
     fun load(context: Context): List<MediaItem> {
+        val list = try {
+            query(context, withTaken = true)
+        } catch (e: Exception) {
+            // Beberapa perangkat lama tidak punya kolom datetaken di tabel Files.
+            query(context, withTaken = false)
+        }
+        return list.sortedWith(
+            compareByDescending<MediaItem> { it.dateMillis }.thenByDescending { it.id },
+        )
+    }
+
+    private fun query(context: Context, withTaken: Boolean): List<MediaItem> {
         val collection = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
         val idCol = MediaStore.Files.FileColumns._ID
         val nameCol = MediaStore.Files.FileColumns.DISPLAY_NAME
         val mimeCol = MediaStore.Files.FileColumns.MIME_TYPE
         val typeCol = MediaStore.Files.FileColumns.MEDIA_TYPE
-        val dateCol = MediaStore.Files.FileColumns.DATE_ADDED
+        val addedCol = MediaStore.Files.FileColumns.DATE_ADDED
+        val modifiedCol = MediaStore.Files.FileColumns.DATE_MODIFIED
+        val takenCol = MediaStore.Images.ImageColumns.DATE_TAKEN
 
-        val projection = arrayOf(idCol, nameCol, mimeCol, dateCol)
+        val projection = buildList {
+            add(idCol)
+            add(nameCol)
+            add(mimeCol)
+            add(addedCol)
+            add(modifiedCol)
+            if (withTaken) add(takenCol)
+        }.toTypedArray()
 
-        // Image + video media types, plus RAW extensions that MediaStore may not classify as images.
+        // Image + video, ditambah ekstensi RAW yang tidak selalu dikenali MediaStore sebagai gambar.
         val rawClause = RAW_EXTENSIONS.joinToString(" OR ") { "LOWER($nameCol) LIKE ?" }
         val selection = "($typeCol = ? OR $typeCol = ? OR $rawClause)"
         val args = (
@@ -48,25 +71,38 @@ object MediaRepository {
                 MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString(),
             ) + RAW_EXTENSIONS.map { "%.$it" }
             ).toTypedArray()
-        val sortOrder = "$dateCol DESC"
 
         val result = mutableListOf<MediaItem>()
-        context.contentResolver.query(collection, projection, selection, args, sortOrder)?.use { cursor ->
+        context.contentResolver.query(collection, projection, selection, args, "$addedCol DESC")?.use { cursor ->
             val idIdx = cursor.getColumnIndexOrThrow(idCol)
             val nameIdx = cursor.getColumnIndexOrThrow(nameCol)
             val mimeIdx = cursor.getColumnIndexOrThrow(mimeCol)
+            val addedIdx = cursor.getColumnIndexOrThrow(addedCol)
+            val modifiedIdx = cursor.getColumnIndexOrThrow(modifiedCol)
+            val takenIdx = if (withTaken) cursor.getColumnIndexOrThrow(takenCol) else -1
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idIdx)
                 val name = cursor.getString(nameIdx) ?: continue
                 val mime = cursor.getString(mimeIdx)
                 val kind = classify(name, mime) ?: continue
+
+                val taken = if (takenIdx >= 0) cursor.getLong(takenIdx) else 0L
+                val modified = cursor.getLong(modifiedIdx)
+                val added = cursor.getLong(addedIdx)
+                val date = when {
+                    taken > 0L -> taken
+                    modified > 0L -> modified * 1000L
+                    else -> added * 1000L
+                }
+
                 result += MediaItem(
                     id = id,
                     uri = ContentUris.withAppendedId(collection, id),
                     name = name,
                     mime = mime,
                     kind = kind,
+                    dateMillis = date,
                 )
             }
         }

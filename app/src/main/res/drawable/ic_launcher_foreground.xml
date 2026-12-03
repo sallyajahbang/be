@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Bingkai foto -->
+    <path
+        android:fillColor="#7CC4FF"
+        android:pathData="M38,30 H70 A8,8 0 0 1 78,38 V70 A8,8 0 0 1 70,78 H38 A8,8 0 0 1 30,70 V38 A8,8 0 0 1 38,30 Z" />
+    <!-- Pegunungan (warna sama dengan latar, jadi tampak seperti potongan) -->
+    <path
+        android:fillColor="#14161B"
+        android:pathData="M30,78 L30,67 L43,52 L53,63 L60,56 L78,74 L78,78 Z" />
+    <!-- Matahari -->
+    <path
+        android:fillColor="#14161B"
+        android:pathData="M62,39 a5,5 0 1,1 0,10 a5,5 0 1,1 0,-10 z" />
+</vector>

@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.BasicText
@@ -36,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -154,40 +158,45 @@ fun ViewerScreen(
             )
         }
 
+        // Toolbar: gelap di area status bar, memudar jadi transparan ke bawah.
         if (barAlpha > 0f) {
-            Row(
+            Column(
                 Modifier
                     .fillMaxWidth()
                     .graphicsLayer { alpha = barAlpha }
-                    .background(Color(0x99000000))
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xF2000000), Color(0x99000000), Color.Transparent),
+                        ),
+                    ),
             ) {
-                BasicText(
-                    text = "‹ Kembali",
-                    modifier = Modifier.clickable(onClick = close).padding(8.dp),
-                    style = TextStyle(color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                )
-                Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                    BasicText(
-                        text = current.name,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = TextStyle(color = c.text, fontSize = 14.sp),
-                    )
-                    BasicText(
-                        text = "${pagerState.currentPage + 1} / ${items.size}" +
-                            (current.kind.label()?.let { " · $it" } ?: ""),
-                        style = TextStyle(color = c.textMuted, fontSize = 12.sp),
+                Row(
+                    Modifier
+                        .statusBarsPadding()
+                        .height(56.dp)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GIconButton(icon = GIcon.Back, onClick = close)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        BasicText(
+                            text = current.name,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+                        )
+                        BasicText(
+                            text = "${pagerState.currentPage + 1} / ${items.size}" +
+                                (current.kind.label()?.let { " · $it" } ?: ""),
+                            style = TextStyle(color = c.textMuted, fontSize = 12.sp),
+                        )
+                    }
+                    GIconButton(
+                        icon = GIcon.Open,
+                        onClick = { openWithOtherApp(context, current) },
                     )
                 }
-                BasicText(
-                    text = "Buka…",
-                    modifier = Modifier
-                        .clickable { openWithOtherApp(context, current) }
-                        .padding(8.dp),
-                    style = TextStyle(color = c.accent, fontSize = 14.sp),
-                )
+                Spacer(Modifier.height(16.dp))
             }
         }
     }
