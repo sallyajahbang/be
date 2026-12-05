@@ -11,6 +11,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -87,40 +88,51 @@ inline float bilerp(float p00, float p10, float p01, float p11, float tx, float 
 //   alpha  : w*h, 0..255 (keyakinan subjek per piksel)
 //   rect   : kotak objek terpilih, ternormalisasi (l, t, r, b)
 //   radius : radius blur dalam piksel resolusi penuh
-// Pipeline: alpha & warna di-downsample per blok D×D, alpha di-feather, warna di-blur 3×
-// box (≈ Gaussian), lalu keduanya di-upsample bilinear dan dikomposit:
-//   out = sharp * a + blur * (1 - a)
+// Pipeline:
+//  1) Turunkan ke resolusi kecil (blok D×D). Tiap blok punya bobot subjek fg dan latar bg = 1 - fg.
+//  2) Blur NORMALIZED: warna latar dikali bg sebelum di-blur, dibagi hasil blur bobot bg.
+//     Dengan begitu warna subjek tidak "bocor" ke latar di sekitar tepinya (tidak ada halo).
+//  3) Blur 4 pass box ≈ Gaussian dengan sigma ~ 0,75×radius (bentuk bokeh lebih lembut,
+//     tidak kotak-kotak).
+//  4) Upsample bilinear dan komposit dengan alpha yang sudah di-feather:
+//       out = sharp * a + blurred * (1 - a)
+// radius: sigma blur dalam piksel resolusi penuh kira-kira 0,75×radius. Makin besar makin kuat.
 inline void applyBokeh(uint8_t *px, size_t stride, int w, int h,
                        const uint8_t *alpha, const float rect[4], int radius) {
-    if (w <= 0 || h <= 0) return;
-    const int D = std::clamp(radius / 3, 2, 4);
+    if (w <= 0 || h <= 0 || radius < 1) return;
+    const int D = std::clamp(radius / 6, 2, 6);
     const int sw = (w + D - 1) / D;
     const int sh = (h + D - 1) / D;
     const size_t n = static_cast<size_t>(sw) * sh;
 
-    std::vector<float> col(n * 4), tmp(n * 4), m(n), mtmp(n);
+    // col: (bg*R, bg*G, bg*B, bg) -> di-blur; rgbBlock: warna asli per blok (fallback).
+    std::vector<float> col(n * 4), tmp(n * 4), m(n), mtmp(n), rgbBlock(n * 3);
 
-    // 1) downsample warna + alpha (rata-rata blok), alpha dikalikan bobot kotak
+    // 1) downsample: warna rata-rata per blok, bobot subjek dari alpha × kotak objek
     for (int sy = 0; sy < sh; ++sy) {
         const int y0 = sy * D, y1 = std::min(y0 + D, h);
         for (int sx = 0; sx < sw; ++sx) {
             const int x0 = sx * D, x1 = std::min(x0 + D, w);
-            float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            float acc[3] = {0.0f, 0.0f, 0.0f};
             float aAcc = 0.0f;
             int cnt = 0;
             for (int y = y0; y < y1; ++y) {
                 const uint8_t *row = px + static_cast<size_t>(y) * stride;
                 for (int x = x0; x < x1; ++x, ++cnt) {
-                    for (int c = 0; c < 4; ++c) acc[c] += row[x * 4 + c];
+                    for (int c = 0; c < 3; ++c) acc[c] += row[x * 4 + c];
                     aAcc += alpha[static_cast<size_t>(y) * w + x];
                 }
             }
             const float inv = 1.0f / static_cast<float>(cnt);
             const size_t i = static_cast<size_t>(sy) * sw + sx;
-            for (int c = 0; c < 4; ++c) col[i * 4 + c] = acc[c] * inv;
-            const float cx = 0.5f * (x0 + x1) / w;
-            const float cy = 0.5f * (y0 + y1) / h;
-            m[i] = aAcc * inv / 255.0f * rectWeight(cx, cy, rect);
+            const float fg = aAcc * inv / 255.0f * rectWeight(0.5f * (x0 + x1) / w, 0.5f * (y0 + y1) / h, rect);
+            const float bg = 1.0f - fg;
+            for (int c = 0; c < 3; ++c) {
+                rgbBlock[i * 3 + c] = acc[c] * inv;
+                col[i * 4 + c] = acc[c] * inv * bg;
+            }
+            col[i * 4 + 3] = bg;
+            m[i] = fg;
         }
     }
 
@@ -128,9 +140,11 @@ inline void applyBokeh(uint8_t *px, size_t stride, int w, int h,
     boxBlurH<1>(m.data(), mtmp.data(), sw, sh, 1);
     boxBlurV<1>(mtmp.data(), m.data(), sw, sh, 1);
 
-    // 3) blur warna: 3 pass box ≈ Gaussian
-    const int r = std::max(1, radius / D);
-    for (int it = 0; it < 3; ++it) {
+    // 3) blur: 4 pass box, radius per pass dari target sigma (varians total = sigma²)
+    const float sigmaLow = 0.75f * static_cast<float>(radius) / D;
+    const float perPassVar = sigmaLow * sigmaLow / 4.0f;
+    const int r = std::max(1, static_cast<int>(std::lround((std::sqrt(12.0f * perPassVar + 1.0f) - 1.0f) * 0.5f)));
+    for (int it = 0; it < 4; ++it) {
         boxBlurH<4>(col.data(), tmp.data(), sw, sh, r);
         boxBlurV<4>(tmp.data(), col.data(), sw, sh, r);
     }
@@ -151,9 +165,18 @@ inline void applyBokeh(uint8_t *px, size_t stride, int w, int h,
                 bilerp(m[at(xa, ya)], m[at(xb, ya)], m[at(xa, yb)], m[at(xb, yb)], tx, ty), 0.0f, 1.0f);
             if (a >= 0.999f) continue;   // subjek penuh: biarkan tajam
 
-            for (int c = 0; c < 4; ++c) {
-                const float blur = bilerp(col[at(xa, ya) * 4 + c], col[at(xb, ya) * 4 + c],
-                                          col[at(xa, yb) * 4 + c], col[at(xb, yb) * 4 + c], tx, ty);
+            // normalized convolution: warna blur = (Σ bg·warna) / (Σ bg), fallback warna blok
+            const float wsum = bilerp(col[at(xa, ya) * 4 + 3], col[at(xb, ya) * 4 + 3],
+                                      col[at(xa, yb) * 4 + 3], col[at(xb, yb) * 4 + 3], tx, ty);
+            for (int c = 0; c < 3; ++c) {
+                float blur;
+                if (wsum > 1e-3f) {
+                    blur = bilerp(col[at(xa, ya) * 4 + c], col[at(xb, ya) * 4 + c],
+                                  col[at(xa, yb) * 4 + c], col[at(xb, yb) * 4 + c], tx, ty) / wsum;
+                } else {
+                    blur = bilerp(rgbBlock[at(xa, ya) * 3 + c], rgbBlock[at(xb, ya) * 3 + c],
+                                  rgbBlock[at(xa, yb) * 3 + c], rgbBlock[at(xb, yb) * 3 + c], tx, ty);
+                }
                 const float sharp = row[x * 4 + c];
                 const float v = sharp * a + blur * (1.0f - a) + 0.5f;
                 row[x * 4 + c] = static_cast<uint8_t>(std::clamp(v, 0.0f, 255.0f));
