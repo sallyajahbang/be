@@ -1,5 +1,6 @@
 package com.example.cam2
 
+import android.graphics.Bitmap
 import java.nio.ByteBuffer
 
 /** Jembatan JNI ke libcam2native.so (lihat src/main/cpp/native-lib.cpp). */
@@ -18,6 +19,12 @@ object NativeBridge {
     external fun analyzeLuma(
         buf: ByteBuffer, width: Int, height: Int, rowStride: Int, pixelStride: Int, out: FloatArray
     ): Int
+
+    /**
+     * Blur latar bitmap ARGB_8888 (in-place). mask[i] != 0 = piksel objek, tetap tajam.
+     * Return 0 jika sukses.
+     */
+    external fun applyBokeh(bitmap: Bitmap, mask: ByteArray, radius: Int): Int
 
     external fun info(): String
 }

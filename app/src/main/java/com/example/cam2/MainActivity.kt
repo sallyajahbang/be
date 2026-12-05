@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -166,6 +168,7 @@ private fun CameraScreen(controller: CameraController) {
     val context = LocalContext.current
     val ui by controller.ui.collectAsStateWithLifecycle()
     val dbg by controller.debug.collectAsStateWithLifecycle()
+    val dets by controller.detections.collectAsStateWithLifecycle()
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
 
     LaunchedEffect(ui.message) {
@@ -216,12 +219,26 @@ private fun CameraScreen(controller: CameraController) {
                         },
                         update = { it.scaleX = if (ui.facingBack) 1f else -1f },
                     )
+                    Canvas(Modifier.fillMaxSize()) {
+                        dets.forEach { d ->
+                            val l = if (ui.facingBack) d.l else 1f - d.r
+                            val r = if (ui.facingBack) d.r else 1f - d.l
+                            val sel = d.tid != null && d.tid == ui.selectedTid
+                            drawRect(
+                                color = if (sel) Color(0xFFFFD600) else Color.White.copy(alpha = 0.6f),
+                                topLeft = Offset(l * size.width, d.t * size.height),
+                                size = androidx.compose.ui.geometry.Size((r - l) * size.width, (d.b - d.t) * size.height),
+                                style = Stroke(width = if (sel) 3.dp.toPx() else 1.5.dp.toPx()),
+                            )
+                        }
+                    }
                     Box(
                         Modifier
                             .fillMaxSize()
                             .pointerInput(controller) {
                                 detectTapGestures { p ->
                                     focusPoint = p
+                                    controller.onPreviewTap(p.x / size.width, p.y / size.height)
                                     controller.focusAt(p.x / size.width, p.y / size.height)
                                 }
                             }
@@ -313,6 +330,10 @@ private fun CameraScreen(controller: CameraController) {
                 Modifier.padding(top = 4.dp),
                 enabled = ui.flashAvailable,
             ) { controller.cycleFlash() }
+            PlainButton(
+                "Bokeh: ${if (ui.bokeh) "ON" else "OFF"}",
+                Modifier.padding(top = 4.dp),
+            ) { controller.toggleBokeh() }
         }
     }
 }

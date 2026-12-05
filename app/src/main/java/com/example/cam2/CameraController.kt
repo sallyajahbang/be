@@ -49,6 +49,24 @@ import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.RectF
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.objects.ObjectDetection
+import com.google.mlkit.vision.objects.defaults.ObjectDetectorOptions
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
+import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
+import java.nio.FloatBuffer
+import java.util.concurrent.TimeUnit
+
+/** Objek hasil deteksi. Koordinat 0..1 pada frame tegak (belum di-mirror untuk kamera depan). */
+data class Det(val tid: Int?, val label: String, val l: Float, val t: Float, val r: Float, val b: Float) {
+    fun contains(x: Float, y: Float) = x in l..r && y in t..b
+    val area: Float get() = (r - l) * (b - t)
+}
 
 enum class FlashMode { OFF, AUTO, ON }
 
@@ -65,6 +83,8 @@ data class UiState(
     val cameraOpen: Boolean = false,
     val lastUri: Uri? = null,
     val message: String? = null,
+    val bokeh: Boolean = false,
+    val selectedTid: Int? = null,
 )
 
 data class DebugInfo(val lines: List<String> = listOf("menunggu kamera…"))
@@ -88,6 +108,7 @@ class CameraController(context: Context) {
         const val TAP_FOCUS_HOLD_MS = 4000L
         const val DEBUG_PERIOD_MS = 250L
         const val ANALYSIS_EVERY_N_FRAMES = 3
+        const val ZOOM_SMOOTHING = 0.25f
     }
 
     private enum class Phase { PREVIEW, WAITING_LOCK, WAITING_PRECAPTURE, WAITING_NON_PRECAPTURE, CAPTURING }
@@ -144,6 +165,24 @@ class CameraController(context: Context) {
     private var zoom = 1f
     private var tapRegions: Array<MeteringRectangle>? = null
     private var tapFocusActive = false
+    private var zoomTarget = 1f
+    private var bokehOn = false
+    private var selectedTid: Int? = null
+    @Volatile private var selRect: RectF? = null
+    @Volatile private var shotBokehRect: RectF? = null
+    @Volatile private var shotOrientation = 0
+    private val _det = MutableStateFlow<List<Det>>(emptyList())
+    val detections: StateFlow<List<Det>> = _det.asStateFlow()
+    private val objectDetector = ObjectDetection.getClient(
+        ObjectDetectorOptions.Builder()
+            .setDetectorMode(ObjectDetectorOptions.STREAM_MODE)
+            .enableMultipleObjects()
+            .enableClassification()
+            .build()
+    )
+    private val segmenter = SubjectSegmentation.getClient(
+        SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build()
+    )
 
     private var phase = Phase.PREVIEW
     private var capturing = false
@@ -238,7 +277,7 @@ class CameraController(context: Context) {
         val next = buildCfg(!c.facingBack) ?: return@post
         closeCamera()
         cfg = next
-        zoom = 1f; tapRegions = null; tapFocusActive = false
+        zoom = 1f; zoomTarget = 1f; tapRegions = null; tapFocusActive = false
         applyCfgToUi(next)
         maybeOpen()
     }
@@ -255,11 +294,25 @@ class CameraController(context: Context) {
         pushRepeating()
     }
 
+    /** Pinch hanya mengubah target; zoom sebenarnya mengejar target tiap frame (lihat animateZoom). */
     fun zoomBy(factor: Float) = camHandler.post {
         val c = cfg ?: return@post
-        zoom = zoomCurve(zoom, factor, c.maxZoom)
-        _ui.update { it.copy(zoom = zoom) }
-        pushRepeating()
+        zoomTarget = zoomCurve(zoomTarget, factor, c.maxZoom)
+    }
+
+    /** Pilih objek di titik sentuh (koordinat preview 0..1). Tidak mengubah fokus. */
+    fun onPreviewTap(nx: Float, ny: Float) = camHandler.post {
+        val c = cfg ?: return@post
+        val ux = if (c.facingBack) nx else 1f - nx
+        val hit = detections.value.filter { it.contains(ux, ny) }.minByOrNull { it.area } ?: return@post
+        selectedTid = hit.tid
+        selRect = RectF(hit.l, hit.t, hit.r, hit.b)
+        _ui.update { it.copy(selectedTid = hit.tid) }
+    }
+
+    fun toggleBokeh() = camHandler.post {
+        bokehOn = !bokehOn
+        _ui.update { it.copy(bokeh = bokehOn) }
     }
 
     /**
@@ -638,6 +691,7 @@ class CameraController(context: Context) {
         lastFocusDiopter = result.get(CaptureResult.LENS_FOCUS_DISTANCE)
         lastFrameDurNs = result.get(CaptureResult.SENSOR_FRAME_DURATION)
 
+        if (phase == Phase.PREVIEW) animateZoom()
         when (phase) {
             Phase.WAITING_LOCK -> {
                 val af = lastAf
@@ -664,11 +718,24 @@ class CameraController(context: Context) {
         }
     }
 
+    /** Zoom mengejar zoomTarget secara eksponensial di skala log; setiap frame preview = satu langkah. */
+    private fun animateZoom() {
+        if (zoom == zoomTarget) return
+        val c = cfg ?: return
+        val diff = ln(zoomTarget) - ln(zoom)
+        zoom = if (abs(diff) < 0.002f) zoomTarget
+        else exp(ln(zoom) + diff * ZOOM_SMOOTHING).coerceIn(1f, c.maxZoom)
+        _ui.update { it.copy(zoom = zoom) }
+        pushRepeating()
+    }
+
     private fun onTakePhoto() {
         val c = cfg ?: return
         if (session == null || capturing || phase != Phase.PREVIEW) return
         capturing = true
         usedLock = false
+        shotBokehRect = if (bokehOn) selRect?.let { RectF(it) } else null
+        shotOrientation = jpegOrientation(c)
         tPressed = SystemClock.elapsedRealtime()
         tShutter = 0; tCaptured = 0; tSaved = 0
         _ui.update { it.copy(capturing = true) }
@@ -809,6 +876,8 @@ class CameraController(context: Context) {
     private fun savePhoto(image: Image) {
         val buf = image.planes[0].buffer
         val size = buf.remaining()
+        val bokehRect = shotBokehRect
+        val jpeg = if (bokehRect != null) ByteArray(size).also { buf.duplicate().get(it) } else null
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val name = "IMG_$stamp.jpg"
         val resolver = appContext.contentResolver
@@ -844,11 +913,125 @@ class CameraController(context: Context) {
         tSaved = t1
         lastPath = "Pictures/Cam2/$name"
         _ui.update { it.copy(lastUri = uri) }
+        if (bokehRect != null && jpeg != null) {
+            try {
+                makeBokeh(jpeg, bokehRect, shotOrientation)
+            } catch (e: Exception) {
+                Log.w(TAG, "bokeh gagal", e)
+                postMessage("Bokeh gagal: ${e.message}")
+            }
+        }
     }
 
     // =========================================================================================
     // Analisis luma (thread cam2-analysis) -> C++/NEON
     // =========================================================================================
+
+    /** Deteksi objek pada frame analisis (thread cam2-analysis). */
+    private fun detect(img: Image) {
+        val c = cfg ?: return
+        val rot = c.sensorOrientation
+        val objs = try {
+            Tasks.await(objectDetector.process(InputImage.fromMediaImage(img, rot)), 400, TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "deteksi gagal", e)
+            return
+        }
+        val rotated = rot % 180 == 90
+        val upW = (if (rotated) img.height else img.width).toFloat()
+        val upH = (if (rotated) img.width else img.height).toFloat()
+        val list = objs.map { o ->
+            val b = o.boundingBox
+            Det(
+                o.trackingId,
+                o.labels.firstOrNull()?.text ?: "objek",
+                (b.left / upW).coerceIn(0f, 1f),
+                (b.top / upH).coerceIn(0f, 1f),
+                (b.right / upW).coerceIn(0f, 1f),
+                (b.bottom / upH).coerceIn(0f, 1f),
+            )
+        }
+        _det.value = list
+        selectedTid?.let { tid ->
+            list.firstOrNull { it.tid == tid }?.let { selRect = RectF(it.l, it.t, it.r, it.b) }
+        }
+    }
+
+    /**
+     * Bokeh per objek: segmentasi subjek pada foto diam, lalu hanya piksel yang berada di
+     * kotak objek terpilih DAN termasuk subjek yang tetap tajam. Sisanya di-blur di C++.
+     */
+    private fun makeBokeh(jpeg: ByteArray, rect: RectF, orientation: Int) {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = true
+        }
+        val decoded = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts) ?: error("decode JPEG gagal")
+        val upright: Bitmap = if (orientation == 0) decoded else {
+            val m = Matrix().apply { postRotate(orientation.toFloat()) }
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+            val mutable = rotated.copy(Bitmap.Config.ARGB_8888, true)
+            decoded.recycle()
+            rotated.recycle()
+            mutable
+        }
+        try {
+            val w = upright.width
+            val h = upright.height
+            val seg = Tasks.await(segmenter.process(InputImage.fromBitmap(upright, 0)), 8, TimeUnit.SECONDS)
+            val conf: FloatBuffer = seg.foregroundConfidenceMask ?: error("mask kosong")
+            if (conf.capacity() != w * h) {
+                postMessage("Bokeh dibatalkan: ukuran mask tidak cocok")
+                return
+            }
+            val pad = 0.03f
+            val x0 = ((rect.left - pad) * w).toInt().coerceIn(0, w)
+            val x1 = ((rect.right + pad) * w).toInt().coerceIn(0, w)
+            val y0 = ((rect.top - pad) * h).toInt().coerceIn(0, h)
+            val y1 = ((rect.bottom + pad) * h).toInt().coerceIn(0, h)
+            val mask = ByteArray(w * h)
+            var any = false
+            for (y in y0 until y1) {
+                val row = y * w
+                for (x in x0 until x1) {
+                    if (conf.get(row + x) > 0.5f) {
+                        mask[row + x] = 1
+                        any = true
+                    }
+                }
+            }
+            if (!any) {
+                postMessage("Objek tidak terpisah dari latar, bokeh dilewati")
+                return
+            }
+            if (NativeBridge.applyBokeh(upright, mask, max(w, h) / 160) != 0) {
+                postMessage("Bokeh gagal di native")
+                return
+            }
+            saveBitmapJpeg(upright)
+        } finally {
+            upright.recycle()
+        }
+    }
+
+    private fun saveBitmapJpeg(bmp: Bitmap) {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val resolver = appContext.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, "BOKEH_$stamp.jpg")
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Cam2")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("insert MediaStore gagal")
+        val ok = resolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, it) } ?: false
+        if (!ok) {
+            resolver.delete(uri, null, null)
+            error("tulis bokeh gagal")
+        }
+        resolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
+        postMessage("Foto bokeh tersimpan")
+    }
 
     private fun onAnalysisAvailable(reader: ImageReader) {
         val img = try { reader.acquireLatestImage() } catch (e: Exception) { null } ?: return
@@ -857,6 +1040,7 @@ class CameraController(context: Context) {
             val p = img.planes[0]
             val rc = NativeBridge.analyzeLuma(p.buffer, img.width, img.height, p.rowStride, p.pixelStride, analysisOut)
             if (rc == 0) analysisSnap = analysisOut.copyOf()
+            detect(img)
         } catch (e: Exception) {
             Log.w(TAG, "analisis gagal", e)
         } finally {
@@ -906,6 +1090,7 @@ class CameraController(context: Context) {
         l += "mem java %dMB  native %dMB".format(
             Locale.US, (rt.totalMemory() - rt.freeMemory()) shr 20, Debug.getNativeHeapAllocatedSize() shr 20
         )
+        l += "obj ${_det.value.size}  bokeh ${if (bokehOn) "ON" else "OFF"}  pilih ${selectedTid?.let { id -> _det.value.firstOrNull { it.tid == id }?.label ?: "hilang" } ?: "-"}"
         l += "native: $nativeInfo"
         return l
     }

@@ -7,7 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_library(cam2native SHARED native-lib.cpp)
 
 find_library(log-lib log)
-target_link_libraries(cam2native ${log-lib})
+find_library(jnigraphics-lib jnigraphics)
+target_link_libraries(cam2native ${log-lib} ${jnigraphics-lib})
 
 target_compile_options(cam2native PRIVATE -O3 -Wall -fvisibility=hidden)
 # Dukungan perangkat dengan page size 16 KB (Android 15+)
