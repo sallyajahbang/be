@@ -43,6 +43,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -69,6 +70,15 @@ data class Det(val tid: Int?, val label: String, val l: Float, val t: Float, val
 }
 
 enum class FlashMode { OFF, AUTO, ON }
+
+/**
+ * Satu frame preview bokeh (sudah tegak + di-blur). [bmp] dipakai ulang secara bergiliran,
+ * [seq] berubah tiap frame supaya UI tahu harus menggambar ulang.
+ */
+data class BokehFrame(val bmp: Bitmap, val seq: Long)
+
+/** Mask subjek pada orientasi tegak: a[i] 0..255, 255 = subjek. */
+private class AlphaMask(val w: Int, val h: Int, val a: ByteArray)
 
 data class UiState(
     val facingBack: Boolean = true,
@@ -109,6 +119,9 @@ class CameraController(context: Context) {
         const val DEBUG_PERIOD_MS = 250L
         const val ANALYSIS_EVERY_N_FRAMES = 3
         const val ZOOM_SMOOTHING = 0.25f
+        /** Segmentasi subjek untuk preview bokeh: tiap N frame analisis (mask dipakai ulang di antaranya). */
+        const val SEG_EVERY_N_FRAMES = 6
+        const val SEG_TIMEOUT_MS = 1500L
     }
 
     private enum class Phase { PREVIEW, WAITING_LOCK, WAITING_PRECAPTURE, WAITING_NON_PRECAPTURE, CAPTURING }
@@ -136,12 +149,17 @@ class CameraController(context: Context) {
     private val saveHandler = Handler(saveThread.looper)
     private val analysisThread = HandlerThread("cam2-analysis").apply { start() }
     private val analysisHandler = Handler(analysisThread.looper)
+    private val segThread = HandlerThread("cam2-seg").apply { start() }
+    private val segHandler = Handler(segThread.looper)
     private val camExecutor = Executor { camHandler.post(it) }
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
     private val _debug = MutableStateFlow(DebugInfo())
     val debug: StateFlow<DebugInfo> = _debug.asStateFlow()
+    private val _bokehFrame = MutableStateFlow<BokehFrame?>(null)
+    /** Preview bokeh live; null = tampilkan preview kamera biasa. */
+    val bokehFrame: StateFlow<BokehFrame?> = _bokehFrame.asStateFlow()
 
     private val nativeInfo: String = try {
         NativeBridge.info()
@@ -166,7 +184,7 @@ class CameraController(context: Context) {
     private var tapRegions: Array<MeteringRectangle>? = null
     private var tapFocusActive = false
     private var zoomTarget = 1f
-    private var bokehOn = false
+    @Volatile private var bokehOn = false
     private var selectedTid: Int? = null
     @Volatile private var selRect: RectF? = null
     @Volatile private var shotBokehRect: RectF? = null
@@ -183,6 +201,13 @@ class CameraController(context: Context) {
     private val segmenter = SubjectSegmentation.getClient(
         SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build()
     )
+    // ---- bokeh live (segHandler + analysisHandler) -----------------------------------------
+    @Volatile private var liveMask: AlphaMask? = null
+    private val segBusy = AtomicBoolean(false)
+    private var segCounter = 0               // hanya di analysisHandler
+    private val liveBitmaps = arrayOfNulls<Bitmap>(3)   // ring: UI bisa masih menggambar slot sebelumnya
+    private var liveBitmapIdx = 0            // hanya di analysisHandler
+    private var bokehSeq = 0L                // hanya di analysisHandler
 
     private var phase = Phase.PREVIEW
     private var capturing = false
@@ -256,6 +281,7 @@ class CameraController(context: Context) {
         }
         saveThread.quitSafely()
         analysisThread.quitSafely()
+        segThread.quitSafely()
     }
 
     fun surfaceAvailable(st: SurfaceTexture) = camHandler.post {
@@ -312,6 +338,10 @@ class CameraController(context: Context) {
 
     fun toggleBokeh() = camHandler.post {
         bokehOn = !bokehOn
+        if (!bokehOn) {
+            liveMask = null
+            _bokehFrame.value = null
+        }
         _ui.update { it.copy(bokeh = bokehOn) }
     }
 
@@ -958,8 +988,8 @@ class CameraController(context: Context) {
     }
 
     /**
-     * Bokeh per objek: segmentasi subjek pada foto diam, lalu hanya piksel yang berada di
-     * kotak objek terpilih DAN termasuk subjek yang tetap tajam. Sisanya di-blur di C++.
+     * Bokeh per objek pada foto diam: segmentasi subjek, lalu alpha lembut (confidence) dikirim
+     * ke C++. Kotak objek terpilih hanya membatasi area tajam secara bertahap, tidak dipotong keras.
      */
     private fun makeBokeh(jpeg: ByteArray, rect: RectF, orientation: Int) {
         val opts = BitmapFactory.Options().apply {
@@ -984,27 +1014,26 @@ class CameraController(context: Context) {
                 postMessage("Bokeh dibatalkan: ukuran mask tidak cocok")
                 return
             }
+            // Ada subjek di dalam kotak objek? Kalau tidak, tidak ada yang perlu dijaga tajam.
             val pad = 0.03f
             val x0 = ((rect.left - pad) * w).toInt().coerceIn(0, w)
             val x1 = ((rect.right + pad) * w).toInt().coerceIn(0, w)
             val y0 = ((rect.top - pad) * h).toInt().coerceIn(0, h)
             val y1 = ((rect.bottom + pad) * h).toInt().coerceIn(0, h)
-            val mask = ByteArray(w * h)
             var any = false
-            for (y in y0 until y1) {
+            loop@ for (y in y0 until y1) {
                 val row = y * w
                 for (x in x0 until x1) {
-                    if (conf.get(row + x) > 0.5f) {
-                        mask[row + x] = 1
-                        any = true
-                    }
+                    if (conf.get(row + x) > 0.5f) { any = true; break@loop }
                 }
             }
             if (!any) {
                 postMessage("Objek tidak terpisah dari latar, bokeh dilewati")
                 return
             }
-            if (NativeBridge.applyBokeh(upright, mask, max(w, h) / 160) != 0) {
+            val alpha = confToAlpha(conf, w * h)
+            val rectArr = floatArrayOf(rect.left, rect.top, rect.right, rect.bottom)
+            if (NativeBridge.applyBokeh(upright, alpha, rectArr, max(w, h) / 160) != 0) {
                 postMessage("Bokeh gagal di native")
                 return
             }
@@ -1033,9 +1062,124 @@ class CameraController(context: Context) {
         postMessage("Foto bokeh tersimpan")
     }
 
+    /** conf (0..1) -> alpha 0..255. Dipakai untuk foto diam dan preview live. */
+    private fun confToAlpha(conf: FloatBuffer, n: Int): ByteArray {
+        val a = ByteArray(n)
+        for (i in 0 until n) {
+            a[i] = (conf.get(i).coerceIn(0f, 1f) * 255f + 0.5f).toInt().toByte()
+        }
+        return a
+    }
+
+    /**
+     * Bokeh live: segmentasi jalan di [segHandler] tiap SEG_EVERY_N_FRAMES frame, dengan salinan
+     * NV21 supaya [Image] bisa langsung ditutup dan thread analisis tidak menunggu ML Kit.
+     */
+    private fun scheduleLiveSegmentation(img: Image, rot: Int) {
+        if (selRect == null) return
+        if (++segCounter % SEG_EVERY_N_FRAMES != 0) return
+        if (img.planes[0].pixelStride != 1) return
+        if (!segBusy.compareAndSet(false, true)) return
+        val nv21 = try {
+            toNv21(img)
+        } catch (e: Exception) {
+            segBusy.set(false)
+            Log.w(TAG, "salin NV21 gagal", e)
+            return
+        }
+        val w = img.width
+        val h = img.height
+        segHandler.post {
+            try {
+                runSegmentation(nv21, w, h, rot)
+            } catch (e: Exception) {
+                Log.w(TAG, "segmentasi live gagal", e)
+            } finally {
+                segBusy.set(false)
+            }
+        }
+    }
+
+    private fun toNv21(img: Image): ByteArray {
+        val w = img.width
+        val h = img.height
+        val out = ByteArray(w * h + w * h / 2)
+        val yp = img.planes[0]
+        val yb = yp.buffer.duplicate()
+        for (row in 0 until h) {
+            yb.position(row * yp.rowStride)
+            yb.get(out, row * w, w)
+        }
+        val up = img.planes[1]
+        val vp = img.planes[2]
+        val ub = up.buffer.duplicate()
+        val vb = vp.buffer.duplicate()
+        var o = w * h
+        for (row in 0 until h / 2) {
+            for (col in 0 until w / 2) {
+                out[o++] = vb.get(row * vp.rowStride + col * vp.pixelStride)
+                out[o++] = ub.get(row * up.rowStride + col * up.pixelStride)
+            }
+        }
+        return out
+    }
+
+    /** Jalankan di segHandler. Mask disimpan di [liveMask] (orientasi tegak). */
+    private fun runSegmentation(nv21: ByteArray, w: Int, h: Int, rot: Int) {
+        val input = InputImage.fromByteArray(nv21, w, h, rot, InputImage.IMAGE_FORMAT_NV21)
+        val seg = Tasks.await(segmenter.process(input), SEG_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        val conf = seg.foregroundConfidenceMask ?: return
+        val swap = rot % 180 == 90
+        val upW = if (swap) h else w
+        val upH = if (swap) w else h
+        if (conf.capacity() != upW * upH) return
+        liveMask = AlphaMask(upW, upH, confToAlpha(conf, upW * upH))
+    }
+
+    private fun nextLiveBitmap(w: Int, h: Int): Bitmap {
+        val i = liveBitmapIdx
+        liveBitmapIdx = (i + 1) % liveBitmaps.size
+        val cur = liveBitmaps[i]
+        if (cur != null && cur.width == w && cur.height == h) return cur
+        // Tidak di-recycle: slot lama mungkin masih digambar UI.
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { liveBitmaps[i] = it }
+    }
+
+    /** Render satu frame analisis: YUV -> tegak -> bokeh (C++), lalu publikasi ke UI. */
+    private fun renderLiveBokeh(img: Image, rot: Int) {
+        val rect = selRect
+        val m = liveMask
+        if (rect == null || m == null) {
+            if (_bokehFrame.value != null) _bokehFrame.value = null
+            return
+        }
+        val swap = rot % 180 == 90
+        val ow = if (swap) img.height else img.width
+        val oh = if (swap) img.width else img.height
+        if (m.w != ow || m.h != oh) return
+        val bmp = nextLiveBitmap(ow, oh)
+        val p0 = img.planes[0]
+        val p1 = img.planes[1]
+        val p2 = img.planes[2]
+        val rc = NativeBridge.renderLiveBokeh(
+            bmp, p0.buffer, p1.buffer, p2.buffer,
+            img.width, img.height,
+            p0.rowStride, p0.pixelStride, p1.rowStride, p1.pixelStride,
+            rot, m.a, floatArrayOf(rect.left, rect.top, rect.right, rect.bottom),
+            max(ow, oh) / 160,
+        )
+        if (rc == 0) _bokehFrame.value = BokehFrame(bmp, ++bokehSeq)
+    }
+
     private fun onAnalysisAvailable(reader: ImageReader) {
         val img = try { reader.acquireLatestImage() } catch (e: Exception) { null } ?: return
         try {
+            if (bokehOn) {
+                // Setiap frame (bukan hanya tiap ANALYSIS_EVERY_N_FRAMES) supaya preview mulus.
+                val rot = cfg?.sensorOrientation ?: return
+                scheduleLiveSegmentation(img, rot)
+                renderLiveBokeh(img, rot)
+            }
             if (++analysisCounter % ANALYSIS_EVERY_N_FRAMES != 0) return
             val p = img.planes[0]
             val rc = NativeBridge.analyzeLuma(p.buffer, img.width, img.height, p.rowStride, p.pixelStride, analysisOut)

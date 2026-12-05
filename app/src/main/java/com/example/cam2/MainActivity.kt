@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -169,6 +170,7 @@ private fun CameraScreen(controller: CameraController) {
     val ui by controller.ui.collectAsStateWithLifecycle()
     val dbg by controller.debug.collectAsStateWithLifecycle()
     val dets by controller.detections.collectAsStateWithLifecycle()
+    val bokehFrame by controller.bokehFrame.collectAsStateWithLifecycle()
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
 
     LaunchedEffect(ui.message) {
@@ -219,6 +221,17 @@ private fun CameraScreen(controller: CameraController) {
                         },
                         update = { it.scaleX = if (ui.facingBack) 1f else -1f },
                     )
+                    // Preview bokeh live menutupi TextureView saat aktif (dicerminkan untuk kamera depan).
+                    bokehFrame?.let { f ->
+                        Image(
+                            bitmap = f.bmp.asImageBitmap(),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer { scaleX = if (ui.facingBack) 1f else -1f },
+                            contentScale = ContentScale.FillBounds,
+                        )
+                    }
                     Canvas(Modifier.fillMaxSize()) {
                         dets.forEach { d ->
                             val l = if (ui.facingBack) d.l else 1f - d.r

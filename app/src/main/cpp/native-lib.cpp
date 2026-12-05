@@ -1,6 +1,7 @@
 // Native helper untuk Cam2.
 //  - writeBuffer : tulis ByteBuffer direct (JPEG dari Image) langsung ke file descriptor,
 //                  tanpa menyalin ke ByteArray di heap Java (zero-copy dari sisi JVM).
+//  - applyBokeh / renderLiveBokeh : lihat bokeh_core.h.
 //  - analyzeLuma : analisis bidang Y (YUV_420_888): rata-rata luma, ketajaman (gradien),
 //                  clipping highlight/shadow. Jalur NEON di arm64, fallback skalar.
 //  - info        : ABI, dukungan NEON, jumlah CPU.
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <vector>
 #include <android/bitmap.h>
+#include "bokeh_core.h"
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -166,127 +168,91 @@ Java_com_example_cam2_NativeBridge_info(JNIEnv *env, jobject) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bokeh: blur latar pada bitmap ARGB_8888 (in-place).
-//  1. Turunkan ke 1/4 resolusi (rata-rata blok).
-//  2. 3x box blur separable dengan running sum (pendekatan Gaussian, cepat).
-//  3. Upsample bilinear dan komposit: piksel dengan mask != 0 (objek) dibiarkan tajam.
+// Bokeh (inti ada di bokeh_core.h, sudah diuji terpisah di host).
 // ---------------------------------------------------------------------------------------------
-namespace {
 
-// Blur horizontal, running sum per kanal, tepi di-clamp.
-void boxBlurH(const int32_t *in, int32_t *out, int w, int h, int r) {
-    const int d = 2 * r + 1;
-    for (int y = 0; y < h; ++y) {
-        const int32_t *row = in + static_cast<size_t>(y) * w * 4;
-        int32_t *orow = out + static_cast<size_t>(y) * w * 4;
-        int32_t s[4] = {0, 0, 0, 0};
-        for (int k = -r; k <= r; ++k) {
-            const int x = std::clamp(k, 0, w - 1);
-            for (int c = 0; c < 4; ++c) s[c] += row[x * 4 + c];
-        }
-        for (int x = 0; x < w; ++x) {
-            for (int c = 0; c < 4; ++c) orow[x * 4 + c] = s[c] / d;
-            const int add = std::min(x + r + 1, w - 1);
-            const int rem = std::max(x - r, 0);
-            for (int c = 0; c < 4; ++c) s[c] += row[add * 4 + c] - row[rem * 4 + c];
-        }
-    }
-}
-
-// Blur vertikal, running sum per kolom.
-void boxBlurV(const int32_t *in, int32_t *out, int w, int h, int r) {
-    const int d = 2 * r + 1;
-    for (int x = 0; x < w; ++x) {
-        int32_t s[4] = {0, 0, 0, 0};
-        for (int k = -r; k <= r; ++k) {
-            const int y = std::clamp(k, 0, h - 1);
-            for (int c = 0; c < 4; ++c) s[c] += in[(static_cast<size_t>(y) * w + x) * 4 + c];
-        }
-        for (int y = 0; y < h; ++y) {
-            for (int c = 0; c < 4; ++c) out[(static_cast<size_t>(y) * w + x) * 4 + c] = s[c] / d;
-            const int add = std::min(y + r + 1, h - 1);
-            const int rem = std::max(y - r, 0);
-            for (int c = 0; c < 4; ++c) {
-                s[c] += in[(static_cast<size_t>(add) * w + x) * 4 + c]
-                        - in[(static_cast<size_t>(rem) * w + x) * 4 + c];
-            }
-        }
-    }
-}
-
-}  // namespace
-
+// applyBokeh(bitmap: Bitmap ARGB_8888, alpha: ByteArray(w*h), rect: FloatArray(4), radius: Int): Int
+//  - dipakai untuk foto diam (resolusi penuh) setelah jepretan.
 extern "C" JNIEXPORT jint JNICALL
-Java_com_example_cam2_NativeBridge_applyBokeh(JNIEnv *env, jobject, jobject bitmap, jbyteArray jmask, jint radius) {
+Java_com_example_cam2_NativeBridge_applyBokeh(JNIEnv *env, jobject, jobject bitmap, jbyteArray jalpha,
+                                              jfloatArray jrect, jint radius) {
     AndroidBitmapInfo info;
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
     if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return -EINVAL;   // ARGB_8888 di Java
     const int w = static_cast<int>(info.width);
     const int h = static_cast<int>(info.height);
-    if (w <= 0 || h <= 0 || env->GetArrayLength(jmask) != w * h) return -EINVAL;
+    if (w <= 0 || h <= 0 || env->GetArrayLength(jalpha) != w * h || env->GetArrayLength(jrect) < 4) {
+        return -EINVAL;
+    }
+
+    float rect[4];
+    env->GetFloatArrayRegion(jrect, 0, 4, rect);
 
     void *pixels = nullptr;
     if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
-    jbyte *mask = env->GetByteArrayElements(jmask, nullptr);
-    uint8_t *px = static_cast<uint8_t *>(pixels);
-    const size_t stride = info.stride;
-
-    constexpr int D = 4;
-    const int sw = (w + D - 1) / D;
-    const int sh = (h + D - 1) / D;
-    std::vector<int32_t> a(static_cast<size_t>(sw) * sh * 4);
-    std::vector<int32_t> b(static_cast<size_t>(sw) * sh * 4);
-
-    // 1) downsample: rata-rata blok D x D
-    for (int sy = 0; sy < sh; ++sy) {
-        for (int sx = 0; sx < sw; ++sx) {
-            int32_t acc[4] = {0, 0, 0, 0};
-            int n = 0;
-            const int yEnd = std::min(sy * D + D, h);
-            const int xEnd = std::min(sx * D + D, w);
-            for (int y = sy * D; y < yEnd; ++y) {
-                const uint8_t *row = px + static_cast<size_t>(y) * stride;
-                for (int x = sx * D; x < xEnd; ++x, ++n) {
-                    for (int c = 0; c < 4; ++c) acc[c] += row[x * 4 + c];
-                }
-            }
-            for (int c = 0; c < 4; ++c) a[(static_cast<size_t>(sy) * sw + sx) * 4 + c] = acc[c] / n;
-        }
-    }
-
-    // 2) blur: 3 pass box (mendekati Gaussian), radius di resolusi turun
-    const int r = std::max(1, static_cast<int>(radius) / D);
-    for (int it = 0; it < 3; ++it) {
-        boxBlurH(a.data(), b.data(), sw, sh, r);
-        boxBlurV(b.data(), a.data(), sw, sh, r);
-    }
-
-    // 3) upsample bilinear + komposit dengan mask
-    for (int y = 0; y < h; ++y) {
-        uint8_t *row = px + static_cast<size_t>(y) * stride;
-        const float fy = std::clamp((y + 0.5f) / D - 0.5f, 0.0f, static_cast<float>(sh - 1));
-        const int y0 = static_cast<int>(fy);
-        const int y1 = std::min(y0 + 1, sh - 1);
-        const float ty = fy - y0;
-        for (int x = 0; x < w; ++x) {
-            if (mask[static_cast<size_t>(y) * w + x] != 0) continue;   // objek: biarkan tajam
-            const float fx = std::clamp((x + 0.5f) / D - 0.5f, 0.0f, static_cast<float>(sw - 1));
-            const int x0 = static_cast<int>(fx);
-            const int x1 = std::min(x0 + 1, sw - 1);
-            const float tx = fx - x0;
-            const int32_t *p00 = &a[(static_cast<size_t>(y0) * sw + x0) * 4];
-            const int32_t *p01 = &a[(static_cast<size_t>(y0) * sw + x1) * 4];
-            const int32_t *p10 = &a[(static_cast<size_t>(y1) * sw + x0) * 4];
-            const int32_t *p11 = &a[(static_cast<size_t>(y1) * sw + x1) * 4];
-            for (int c = 0; c < 4; ++c) {
-                const float top = p00[c] + (p01[c] - p00[c]) * tx;
-                const float bot = p10[c] + (p11[c] - p10[c]) * tx;
-                row[x * 4 + c] = static_cast<uint8_t>(top + (bot - top) * ty + 0.5f);
-            }
-        }
-    }
-
-    env->ReleaseByteArrayElements(jmask, mask, JNI_ABORT);
+    jbyte *alpha = env->GetByteArrayElements(jalpha, nullptr);
+    bokeh::applyBokeh(static_cast<uint8_t *>(pixels), info.stride, w, h,
+                      reinterpret_cast<const uint8_t *>(alpha), rect, radius);
+    env->ReleaseByteArrayElements(jalpha, alpha, JNI_ABORT);
     AndroidBitmap_unlockPixels(env, bitmap);
     return 0;
+}
+
+// renderLiveBokeh: YUV_420_888 (analysis stream) -> bitmap RGBA tegak + bokeh, dalam satu panggilan.
+//  - dipanggil tiap frame analisis untuk preview live.
+//  - bitmap harus berukuran dimensi tegak: (rot 90/270 ? srcH x srcW : srcW x srcH).
+//  - alpha: ByteArray(ow*oh) pada orientasi tegak yang sama.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_example_cam2_NativeBridge_renderLiveBokeh(JNIEnv *env, jobject, jobject bitmap,
+                                                   jobject yBuf, jobject uBuf, jobject vBuf,
+                                                   jint srcW, jint srcH,
+                                                   jint yRowStride, jint yPixStride,
+                                                   jint cRowStride, jint cPixStride,
+                                                   jint rot, jbyteArray jalpha, jfloatArray jrect,
+                                                   jint radius) {
+    if (rot != 0 && rot != 90 && rot != 180 && rot != 270) return -EINVAL;
+    if (srcW <= 0 || srcH <= 0 || yRowStride <= 0 || yPixStride <= 0 || cRowStride <= 0 || cPixStride <= 0) {
+        return -EINVAL;
+    }
+
+    AndroidBitmapInfo info;
+    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
+    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return -EINVAL;
+    const bool swap = (rot == 90 || rot == 270);
+    const int ow = swap ? srcH : srcW;
+    const int oh = swap ? srcW : srcH;
+    if (static_cast<int>(info.width) != ow || static_cast<int>(info.height) != oh) return -EINVAL;
+    if (env->GetArrayLength(jalpha) != ow * oh || env->GetArrayLength(jrect) < 4) return -EINVAL;
+
+    const auto *y = static_cast<const uint8_t *>(env->GetDirectBufferAddress(yBuf));
+    const auto *u = static_cast<const uint8_t *>(env->GetDirectBufferAddress(uBuf));
+    const auto *v = static_cast<const uint8_t *>(env->GetDirectBufferAddress(vBuf));
+    if (y == nullptr || u == nullptr || v == nullptr) return -EINVAL;
+
+    float rect[4];
+    env->GetFloatArrayRegion(jrect, 0, 4, rect);
+
+    bokeh::YuvView src{};
+    src.y = y;  src.yCap = static_cast<size_t>(env->GetDirectBufferCapacity(yBuf));
+    src.yRowStride = yRowStride;  src.yPixStride = yPixStride;
+    src.u = u;  src.uCap = static_cast<size_t>(env->GetDirectBufferCapacity(uBuf));
+    src.v = v;  src.vCap = static_cast<size_t>(env->GetDirectBufferCapacity(vBuf));
+    src.cRowStride = cRowStride;  src.cPixStride = cPixStride;
+    src.w = srcW;  src.h = srcH;
+
+    void *pixels = nullptr;
+    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
+    jbyte *alpha = env->GetByteArrayElements(jalpha, nullptr);
+    auto *px = static_cast<uint8_t *>(pixels);
+
+    jint rc = 0;
+    if (!bokeh::yuvToRgbaUpright(src, rot, px, info.stride)) {
+        rc = -EINVAL;
+    } else {
+        bokeh::applyBokeh(px, info.stride, ow, oh, reinterpret_cast<const uint8_t *>(alpha), rect, radius);
+    }
+
+    env->ReleaseByteArrayElements(jalpha, alpha, JNI_ABORT);
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return rc;
 }
