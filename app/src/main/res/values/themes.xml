@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Tema bawaan Android (DeviceDefault), tanpa action bar. UI dikelola Compose. -->
-    <style name="Theme.Cam2" parent="@android:style/Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">@android:color/black</item>
-    </style>
+    <!-- Style default platform sesuai versi Android (DeviceDefault otomatis menyesuaikan). -->
+    <style name="Theme.Cam2" parent="@android:style/Theme.DeviceDefault.NoActionBar" />
 </resources>

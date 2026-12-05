@@ -1,6 +1,6 @@
 # Cam2 — kamera foto Camera2 (Kotlin + C++ + Compose)
 
-Fokus: fitur dan performa mode foto. UI memakai Material 3 default.
+Fokus: fitur dan performa mode foto. UI memakai style default platform Android di tiap versi (tanpa Material 3 / warna custom).
 
 ## Fitur
 - Camera2 murni: preview `TextureView`, capture JPEG resolusi maksimum, kamera belakang/depan.

@@ -44,6 +44,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executor
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -57,10 +59,6 @@ data class UiState(
     val flashAvailable: Boolean = false,
     val zoom: Float = 1f,
     val maxZoom: Float = 1f,
-    val ev: Int = 0,
-    val evMin: Int = 0,
-    val evMax: Int = 0,
-    val evStep: Float = 0f,
     /** lebar/tinggi preview seperti yang tampil di layar (potret). */
     val previewAspect: Float = 3f / 4f,
     val capturing: Boolean = false,
@@ -105,9 +103,6 @@ class CameraController(context: Context) {
         val maxZoom: Float,
         val afAvailable: Boolean,
         val flashAvailable: Boolean,
-        val evMin: Int,
-        val evMax: Int,
-        val evStep: Float,
         val hwLevel: String,
     )
 
@@ -147,7 +142,6 @@ class CameraController(context: Context) {
 
     private var flash = FlashMode.AUTO
     private var zoom = 1f
-    private var ev = 0
     private var tapRegions: Array<MeteringRectangle>? = null
     private var tapFocusActive = false
 
@@ -244,7 +238,7 @@ class CameraController(context: Context) {
         val next = buildCfg(!c.facingBack) ?: return@post
         closeCamera()
         cfg = next
-        zoom = 1f; ev = 0; tapRegions = null; tapFocusActive = false
+        zoom = 1f; tapRegions = null; tapFocusActive = false
         applyCfgToUi(next)
         maybeOpen()
     }
@@ -261,18 +255,27 @@ class CameraController(context: Context) {
         pushRepeating()
     }
 
-    fun adjustEv(delta: Int) = camHandler.post {
+    fun zoomBy(factor: Float) = camHandler.post {
         val c = cfg ?: return@post
-        ev = (ev + delta).coerceIn(c.evMin, c.evMax)
-        _ui.update { it.copy(ev = ev) }
+        zoom = zoomCurve(zoom, factor, c.maxZoom)
+        _ui.update { it.copy(zoom = zoom) }
         pushRepeating()
     }
 
-    fun zoomBy(factor: Float) = camHandler.post {
-        val c = cfg ?: return@post
-        zoom = (zoom * factor).coerceIn(1f, c.maxZoom)
-        _ui.update { it.copy(zoom = zoom) }
-        pushRepeating()
+    /**
+     * Kurva zoom khusus untuk pinch. Sensitivitas dibuat bertingkat:
+     *  - dekat 1x (wide) gerakan jari sangat halus, untuk framing presisi;
+     *  - makin ke tele, sensitivitas naik kuadratik, supaya zoom 10x tetap bisa dicapai cepat.
+     * Zoom dihitung di skala log agar terasa linear bagi mata. Pinch-in di dekat 1x otomatis
+     * snap ke 1.0x.
+     */
+    private fun zoomCurve(current: Float, factor: Float, maxZoom: Float): Float {
+        if (maxZoom <= 1f) return 1f
+        val pos = (ln(current) / ln(maxZoom)).coerceIn(0f, 1f)   // 0 = 1x, 1 = zoom maks
+        val sens = 0.35f + 1.4f * pos * pos
+        var z = exp(ln(current) + ln(factor) * sens).coerceIn(1f, maxZoom)
+        if (factor < 1f && z < 1.05f) z = 1f
+        return z
     }
 
     /** [nx], [ny] = posisi sentuhan ternormalisasi (0..1) pada preview yang tampil. */
@@ -340,7 +343,6 @@ class CameraController(context: Context) {
                 val maxZoom = rawMaxZoom.coerceIn(1f, 10f)
 
                 val afModes = c.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES)
-                val evRange = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
                 val level = when (c.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)) {
                     CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY -> "LEGACY"
                     CameraMetadata.INFO_SUPPORTED_HARDWARE_LEVEL_LIMITED -> "LIMITED"
@@ -360,9 +362,6 @@ class CameraController(context: Context) {
                     maxZoom = maxZoom,
                     afAvailable = afModes?.contains(CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE) == true,
                     flashAvailable = c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true,
-                    evMin = evRange?.lower ?: 0,
-                    evMax = evRange?.upper ?: 0,
-                    evStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f,
                     hwLevel = level,
                 )
             }
@@ -381,7 +380,7 @@ class CameraController(context: Context) {
         _ui.update {
             it.copy(
                 facingBack = c.facingBack, flashAvailable = c.flashAvailable, flash = flash,
-                zoom = 1f, maxZoom = c.maxZoom, ev = 0, evMin = c.evMin, evMax = c.evMax, evStep = c.evStep,
+                zoom = 1f, maxZoom = c.maxZoom,
                 previewAspect = aspect, cameraOpen = false,
             )
         }
@@ -541,7 +540,6 @@ class CameraController(context: Context) {
         }
         b.set(CaptureRequest.CONTROL_AE_MODE, ae)
         b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF)
-        b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, ev)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             b.set(CaptureRequest.CONTROL_ZOOM_RATIO, zoom)
         } else {
@@ -890,7 +888,7 @@ class CameraController(context: Context) {
         val exp = lastExpNs?.let { if (it > 0) "1/${(1e9 / it).roundToInt()}s" else "-" } ?: "-"
         l += "ISO ${lastIso ?: "-"}  exp $exp  focus ${lastFocusDiopter?.let { "%.2fD".format(Locale.US, it) } ?: "-"}"
         l += "AF ${afName(lastAf)}${if (tapFocusActive) " (tap)" else ""}  AE ${aeName(lastAe)}"
-        l += "zoom %.1fx  EV %+d  flash %s  phase %s".format(Locale.US, zoom, ev, flash.name, phase.name)
+        l += "zoom %.1fx  flash %s  phase %s".format(Locale.US, zoom, flash.name, phase.name)
         val a = analysisSnap
         l += if (a != null) {
             "luma %.0f  sharp %.1f  clip +%.1f%% -%.1f%%  (%.2fms C++)".format(Locale.US, a[0], a[1], a[2], a[3], a[4])
