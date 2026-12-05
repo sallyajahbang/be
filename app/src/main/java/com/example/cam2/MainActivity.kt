@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -170,7 +171,7 @@ private fun CameraScreen(controller: CameraController) {
     val ui by controller.ui.collectAsStateWithLifecycle()
     val dbg by controller.debug.collectAsStateWithLifecycle()
     val dets by controller.detections.collectAsStateWithLifecycle()
-    val bokehFrame by controller.bokehFrame.collectAsStateWithLifecycle()
+    val stab by controller.stab.collectAsStateWithLifecycle()
     var focusPoint by remember { mutableStateOf<Offset?>(null) }
 
     LaunchedEffect(ui.message) {
@@ -198,7 +199,19 @@ private fun CameraScreen(controller: CameraController) {
 
             // ---- Preview + gestur ---------------------------------------------------------
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Box(Modifier.aspectRatio(ui.previewAspect)) {
+                // Stabilizer: seluruh isi (preview, kotak deteksi, gestur) digeser/diperbesar sedikit
+                // supaya objek terpilih tetap di posisi kuncinya. Tidak mengubah foto yang disimpan.
+                Box(
+                    Modifier
+                        .aspectRatio(ui.previewAspect)
+                        .clipToBounds()
+                        .graphicsLayer {
+                            scaleX = stab.scale
+                            scaleY = stab.scale
+                            translationX = stab.tx * size.width
+                            translationY = stab.ty * size.height
+                        }
+                ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
@@ -221,17 +234,6 @@ private fun CameraScreen(controller: CameraController) {
                         },
                         update = { it.scaleX = if (ui.facingBack) 1f else -1f },
                     )
-                    // Preview bokeh live menutupi TextureView saat aktif (dicerminkan untuk kamera depan).
-                    bokehFrame?.let { f ->
-                        Image(
-                            bitmap = f.bmp.asImageBitmap(),
-                            contentDescription = null,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { scaleX = if (ui.facingBack) 1f else -1f },
-                            contentScale = ContentScale.FillBounds,
-                        )
-                    }
                     Canvas(Modifier.fillMaxSize()) {
                         dets.forEach { d ->
                             val l = if (ui.facingBack) d.l else 1f - d.r
@@ -344,9 +346,9 @@ private fun CameraScreen(controller: CameraController) {
                 enabled = ui.flashAvailable,
             ) { controller.cycleFlash() }
             PlainButton(
-                "Bokeh: ${if (ui.bokeh) "ON" else "OFF"}",
+                "Stabilizer: ${if (ui.stabilizer) "ON" else "OFF"}",
                 Modifier.padding(top = 4.dp),
-            ) { controller.toggleBokeh() }
+            ) { controller.toggleStabilizer() }
         }
     }
 }

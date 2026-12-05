@@ -1,7 +1,6 @@
 // Native helper untuk Cam2.
 //  - writeBuffer : tulis ByteBuffer direct (JPEG dari Image) langsung ke file descriptor,
 //                  tanpa menyalin ke ByteArray di heap Java (zero-copy dari sisi JVM).
-//  - applyBokeh / renderLiveBokeh : lihat bokeh_core.h.
 //  - analyzeLuma : analisis bidang Y (YUV_420_888): rata-rata luma, ketajaman (gradien),
 //                  clipping highlight/shadow. Jalur NEON di arm64, fallback skalar.
 //  - info        : ABI, dukungan NEON, jumlah CPU.
@@ -16,7 +15,6 @@
 #include <algorithm>
 #include <vector>
 #include <android/bitmap.h>
-#include "bokeh_core.h"
 
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -167,92 +165,3 @@ Java_com_example_cam2_NativeBridge_info(JNIEnv *env, jobject) {
     return env->NewStringUTF(tmp);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Bokeh (inti ada di bokeh_core.h, sudah diuji terpisah di host).
-// ---------------------------------------------------------------------------------------------
-
-// applyBokeh(bitmap: Bitmap ARGB_8888, alpha: ByteArray(w*h), rect: FloatArray(4), radius: Int): Int
-//  - dipakai untuk foto diam (resolusi penuh) setelah jepretan.
-extern "C" JNIEXPORT jint JNICALL
-Java_com_example_cam2_NativeBridge_applyBokeh(JNIEnv *env, jobject, jobject bitmap, jbyteArray jalpha,
-                                              jfloatArray jrect, jint radius) {
-    AndroidBitmapInfo info;
-    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
-    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return -EINVAL;   // ARGB_8888 di Java
-    const int w = static_cast<int>(info.width);
-    const int h = static_cast<int>(info.height);
-    if (w <= 0 || h <= 0 || env->GetArrayLength(jalpha) != w * h || env->GetArrayLength(jrect) < 4) {
-        return -EINVAL;
-    }
-
-    float rect[4];
-    env->GetFloatArrayRegion(jrect, 0, 4, rect);
-
-    void *pixels = nullptr;
-    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
-    jbyte *alpha = env->GetByteArrayElements(jalpha, nullptr);
-    bokeh::applyBokeh(static_cast<uint8_t *>(pixels), info.stride, w, h,
-                      reinterpret_cast<const uint8_t *>(alpha), rect, radius);
-    env->ReleaseByteArrayElements(jalpha, alpha, JNI_ABORT);
-    AndroidBitmap_unlockPixels(env, bitmap);
-    return 0;
-}
-
-// renderLiveBokeh: YUV_420_888 (analysis stream) -> bitmap RGBA tegak + bokeh, dalam satu panggilan.
-//  - dipanggil tiap frame analisis untuk preview live.
-//  - bitmap harus berukuran dimensi tegak: (rot 90/270 ? srcH x srcW : srcW x srcH).
-//  - alpha: ByteArray(ow*oh) pada orientasi tegak yang sama.
-extern "C" JNIEXPORT jint JNICALL
-Java_com_example_cam2_NativeBridge_renderLiveBokeh(JNIEnv *env, jobject, jobject bitmap,
-                                                   jobject yBuf, jobject uBuf, jobject vBuf,
-                                                   jint srcW, jint srcH,
-                                                   jint yRowStride, jint yPixStride,
-                                                   jint cRowStride, jint cPixStride,
-                                                   jint rot, jbyteArray jalpha, jfloatArray jrect,
-                                                   jint radius) {
-    if (rot != 0 && rot != 90 && rot != 180 && rot != 270) return -EINVAL;
-    if (srcW <= 0 || srcH <= 0 || yRowStride <= 0 || yPixStride <= 0 || cRowStride <= 0 || cPixStride <= 0) {
-        return -EINVAL;
-    }
-
-    AndroidBitmapInfo info;
-    if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
-    if (info.format != ANDROID_BITMAP_FORMAT_RGBA_8888) return -EINVAL;
-    const bool swap = (rot == 90 || rot == 270);
-    const int ow = swap ? srcH : srcW;
-    const int oh = swap ? srcW : srcH;
-    if (static_cast<int>(info.width) != ow || static_cast<int>(info.height) != oh) return -EINVAL;
-    if (env->GetArrayLength(jalpha) != ow * oh || env->GetArrayLength(jrect) < 4) return -EINVAL;
-
-    const auto *y = static_cast<const uint8_t *>(env->GetDirectBufferAddress(yBuf));
-    const auto *u = static_cast<const uint8_t *>(env->GetDirectBufferAddress(uBuf));
-    const auto *v = static_cast<const uint8_t *>(env->GetDirectBufferAddress(vBuf));
-    if (y == nullptr || u == nullptr || v == nullptr) return -EINVAL;
-
-    float rect[4];
-    env->GetFloatArrayRegion(jrect, 0, 4, rect);
-
-    bokeh::YuvView src{};
-    src.y = y;  src.yCap = static_cast<size_t>(env->GetDirectBufferCapacity(yBuf));
-    src.yRowStride = yRowStride;  src.yPixStride = yPixStride;
-    src.u = u;  src.uCap = static_cast<size_t>(env->GetDirectBufferCapacity(uBuf));
-    src.v = v;  src.vCap = static_cast<size_t>(env->GetDirectBufferCapacity(vBuf));
-    src.cRowStride = cRowStride;  src.cPixStride = cPixStride;
-    src.w = srcW;  src.h = srcH;
-
-    void *pixels = nullptr;
-    if (AndroidBitmap_lockPixels(env, bitmap, &pixels) != ANDROID_BITMAP_RESULT_SUCCESS) return -EINVAL;
-    jbyte *alpha = env->GetByteArrayElements(jalpha, nullptr);
-    auto *px = static_cast<uint8_t *>(pixels);
-
-    jint rc = 0;
-    if (!bokeh::yuvToRgbaUpright(src, rot, px, info.stride)) {
-        rc = -EINVAL;
-    } else {
-        bokeh::applyBokeh(px, info.stride, ow, oh, reinterpret_cast<const uint8_t *>(alpha), rect, radius);
-    }
-
-    env->ReleaseByteArrayElements(jalpha, alpha, JNI_ABORT);
-    AndroidBitmap_unlockPixels(env, bitmap);
-    return rc;
-}
