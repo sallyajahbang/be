@@ -1,1 +1,1 @@
--keep class com.example.cam2.NativeBridge { *; }
+-keepclasseswithmembernames class * { native <methods>; }
