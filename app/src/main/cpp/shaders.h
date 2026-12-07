@@ -60,26 +60,37 @@ void main() {
     float shadow = 0.22 * (1.0 - smoothstep(-8.0, 40.0, sd));
     vec3 outside = background(px) * (1.0 - shadow) * (1.0 - uDim);
 
-    // t = 1 di tepi, 0 mulai dari batas dalam bezel (tengah = tajam, tidak bergeser)
-    float t = clamp(1.0 + d / bezel, 0.0, 1.0);
-    float bend = t * t;
+    // Profil cembung seperempat lingkaran: tengah rata, tepi melengkung turun
+    float t = clamp(1.0 + d / bezel, 0.0, 1.0);          // 0 = dalam, 1 = tepi
+    float z = sqrt(max(1.0 - t * t, 0.0));               // komponen z normal permukaan
     vec2 n = sdNormal(p, uHalfSize, radius);
+    vec3 N = vec3(n * t, z);
+
+    // Pembiasan: makin curam permukaannya, makin jauh gambar tertarik ke dalam
+    float bend = mix(t * t * t, 1.0 - z, 0.5);
     vec2 offset = -n * bend * uStrength;
 
-    // Pembiasan tiap kanal warna sedikit berbeda
     vec3 glass;
     glass.r = background(px + offset * (1.0 + uChroma)).r;
     glass.g = background(px + offset).g;
     glass.b = background(px + offset * (1.0 - uChroma)).b;
 
-    // Lapisan putih supaya teks menu terbaca; memudar ke arah tepi
-    glass = mix(glass, vec3(1.0), uTint * (1.0 - bend));
+    // Lapisan putih hanya di tengah, tepi tetap bening
+    glass = mix(glass, vec3(1.0), uTint * (1.0 - smoothstep(0.0, 0.9, t)));
 
-    // Pantulan cahaya di bibir kaca (kiri-atas dan kanan-bawah)
-    float rim = 1.0 - smoothstep(0.0, 4.0, -d);
-    float light = abs(dot(n, normalize(vec2(-0.6, -0.8))));
-    glass += rim * (0.12 + 0.55 * light * light * light);
-    glass += 0.04 * bend;
+    // Volume gelembung: sisi bawah sedikit gelap, sisi atas sedikit terang
+    float side = smoothstep(0.25, 1.0, t);
+    glass *= 1.0 - 0.16 * side * max(n.y, 0.0);
+    glass = mix(glass, vec3(1.0), 0.16 * side * side * max(-n.y, 0.0));
+
+    // Kilau: cahaya utama dari kiri-atas, pantulan lemah dari kanan-bawah
+    float key  = pow(max(dot(N, normalize(vec3(-0.55, -0.75, 0.37))), 0.0), 18.0);
+    float fill = pow(max(dot(N, normalize(vec3( 0.55,  0.75, 0.37))), 0.0), 24.0);
+    glass = mix(glass, vec3(1.0), clamp(0.75 * key + 0.45 * fill, 0.0, 1.0));
+
+    // Garis tipis di bibir kaca
+    float rim = 1.0 - smoothstep(0.0, 3.0, -d);
+    glass = mix(glass, vec3(1.0), 0.45 * rim);
 
     float inside = 1.0 - smoothstep(-0.75, 0.75, d);      // anti-alias
     fragColor = vec4(mix(outside, glass, inside), 1.0);

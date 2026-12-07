@@ -40,7 +40,7 @@ private const val PANEL_WIDTH = 300
 private const val HEADER = 56
 private const val ITEM = 48
 private const val PAD = 12
-private const val MENU_TINT = 0.86f   // 0 = bening, 1 = putih polos
+private const val MENU_TINT = 0.6f   // 0 = bening, 1 = putih polos
 
 // Menu tekan lama bergaya liquid glass. Latarnya adalah foto layar saat menu dibuka.
 @Composable
@@ -106,10 +106,11 @@ fun LiquidMenu(target: HitTarget, tabs: TabsState, onDismiss: () -> Unit) {
                 LiquidGlassView(it).apply {
                     draggable = false
                     glassWidth = PANEL_WIDTH.toFloat()
-                    cornerRadius = 44f
-                    bezel = 30f
-                    strength = 26f
+                    cornerRadius = 56f
+                    bezel = 48f
+                    strength = 40f
                     tint = MENU_TINT
+                    chroma = 0f
                     dim = 0.18f
                     setBackgroundBitmap(background)
                 }
