@@ -103,6 +103,14 @@ fun BrowserApp() {
     if (showSettings) {
         SettingsDialog(onDismiss = { showSettings = false })
     }
+
+    tabs.longPress?.let { target ->
+        LongPressDialog(
+            target = target,
+            tabs = tabs,
+            onDismiss = { tabs.longPress = null }
+        )
+    }
 }
 
 // Layout ala Chrome Android: address bar di atas, toolbar di bawah.

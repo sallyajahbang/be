@@ -16,12 +16,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.ByteArrayInputStream
 
+enum class HitKind { LINK, IMAGE }
+
+// Target hasil tekan lama: tautan atau gambar.
+data class HitTarget(val kind: HitKind, val url: String)
+
 class BrowserTab(
     val id: Long,
     ctx: Context,
     startUrl: String,
     private val onPageDone: (String, String) -> Unit,
     private val onDownload: (String, String?, String?, String?) -> Unit,
+    private val onLongPress: (HitTarget) -> Unit,
 ) {
     var url by mutableStateOf(startUrl)
     var title by mutableStateOf("Tab baru")
@@ -70,6 +76,26 @@ class BrowserTab(
             onDownload(downloadUrl, userAgent, contentDisposition, mimeType)
         }
 
+        // Tekan lama pada tautan/gambar: tampilkan menu kontekstual.
+        // Teks biasa dibiarkan (return false) agar seleksi teks native bekerja.
+        isLongClickable = true
+        setOnLongClickListener {
+            val hit = hitTestResult
+            val extra = hit.extra
+            val target = when (hit.type) {
+                WebView.HitTestResult.SRC_ANCHOR_TYPE -> extra?.let { HitTarget(HitKind.LINK, it) }
+                WebView.HitTestResult.IMAGE_TYPE,
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> extra?.let { HitTarget(HitKind.IMAGE, it) }
+                else -> null
+            }
+            if (target != null) {
+                onLongPress(target)
+                true
+            } else {
+                false
+            }
+        }
+
         loadUrl(startUrl)
     }
 
@@ -83,6 +109,7 @@ class BrowserTab(
 class TabsState(private val ctx: Context) {
     val tabs = mutableStateListOf<BrowserTab>()
     var selectedId by mutableLongStateOf(-1L)
+    var longPress by mutableStateOf<HitTarget?>(null)
 
     private val closedUrls = ArrayDeque<String>()
     private var nextId = 1L
@@ -103,7 +130,8 @@ class TabsState(private val ctx: Context) {
             ctx = ctx,
             startUrl = url,
             onPageDone = { pageUrl, pageTitle -> HistoryStore.add(ctx, pageUrl, pageTitle) },
-            onDownload = { dUrl, ua, cd, mime -> Downloads.enqueue(ctx, dUrl, ua, cd, mime) }
+            onDownload = { dUrl, ua, cd, mime -> Downloads.enqueue(ctx, dUrl, ua, cd, mime) },
+            onLongPress = { target -> longPress = target }
         )
         tabs.add(tab)
         selectedId = tab.id
