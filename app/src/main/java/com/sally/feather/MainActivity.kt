@@ -7,20 +7,23 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
@@ -57,7 +60,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-enum class Screen { BROWSER, HISTORY, DOWNLOADS }
+enum class Screen { BROWSER, TABS, HISTORY, DOWNLOADS }
 
 @Composable
 fun BrowserApp() {
@@ -78,9 +81,14 @@ fun BrowserApp() {
     when (screen) {
         Screen.BROWSER -> BrowserScreen(
             tabs = tabs,
+            onTabs = { screen = Screen.TABS },
             onHistory = { screen = Screen.HISTORY },
             onDownloads = { screen = Screen.DOWNLOADS },
             onSettings = { showSettings = true }
+        )
+        Screen.TABS -> TabSwitcherScreen(
+            tabs = tabs,
+            onDone = { screen = Screen.BROWSER }
         )
         Screen.HISTORY -> HistoryScreen(
             onBack = { screen = Screen.BROWSER },
@@ -97,9 +105,11 @@ fun BrowserApp() {
     }
 }
 
+// Layout ala Chrome Android: address bar di atas, toolbar di bawah.
 @Composable
 fun BrowserScreen(
     tabs: TabsState,
+    onTabs: () -> Unit,
     onHistory: () -> Unit,
     onDownloads: () -> Unit,
     onSettings: () -> Unit
@@ -114,63 +124,73 @@ fun BrowserScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        // Strip tab
-        LazyRow(
-            Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        // Address bar (pill)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items(tabs.tabs, key = { it.id }) { t ->
-                val isSelected = t.id == tabs.selectedId
-                Row(
-                    Modifier
-                        .width(160.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                            else MaterialTheme.colorScheme.surfaceVariant
-                        )
-                        .clickable { tabs.select(t.id) }
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        t.title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        "×",
-                        modifier = Modifier.clickable { tabs.close(t.id) }.padding(start = 6.dp)
-                    )
-                }
-            }
-            item {
-                TextButton(onClick = { tabs.open(Prefs.homepage(ctx)) }) { Text("+") }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(44.dp)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicTextField(
+                    value = addressText,
+                    onValueChange = { addressText = it },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = {
+                        sel?.webView?.loadUrl(toUrl(addressText))
+                    }),
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
-        // Address bar dan menu
+        val progress = sel?.progress ?: 100
+        if (progress < 100) {
+            LinearProgressIndicator(
+                progress = { progress / 100f },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // Konten WebView dari tab yang dipilih
+        if (sel != null) {
+            key(sel.id) {
+                AndroidView(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    factory = {
+                        (sel.webView.parent as? ViewGroup)?.removeView(sel.webView)
+                        sel.webView
+                    }
+                )
+            }
+        }
+
+        // Toolbar bawah
+        HorizontalDivider()
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceAround,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = { sel?.webView?.loadUrl(Prefs.homepage(ctx)) }) { Text("⌂") }
-            OutlinedTextField(
-                value = addressText,
-                onValueChange = { addressText = it },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = {
-                    sel?.webView?.loadUrl(toUrl(addressText))
-                })
-            )
-            TextButton(onClick = { sel?.webView?.reload() }) { Text("↻") }
+            ToolbarButton("‹", enabled = sel?.canGoBack == true) { sel?.webView?.goBack() }
+            ToolbarButton("›", enabled = sel?.webView?.canGoForward() == true) {
+                sel?.webView?.goForward()
+            }
+            ToolbarButton("⌂") { sel?.webView?.loadUrl(Prefs.homepage(ctx)) }
+            ToolbarButton("↻") { sel?.webView?.reload() }
+            TabCountButton(count = tabs.tabs.size, onClick = onTabs)
             Box {
-                TextButton(onClick = { showMenu = true }) { Text("⋮") }
+                ToolbarButton("⋮") { showMenu = true }
                 DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                     DropdownMenuItem(
                         text = { Text("Tab baru") },
@@ -180,14 +200,7 @@ fun BrowserScreen(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Beranda") },
-                        onClick = {
-                            showMenu = false
-                            sel?.webView?.loadUrl(Prefs.homepage(ctx))
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Tutup tab") },
+                        text = { Text("Tutup tab ini") },
                         onClick = {
                             showMenu = false
                             sel?.let { tabs.close(it.id) }
@@ -226,27 +239,146 @@ fun BrowserScreen(
                 }
             }
         }
+    }
+}
 
-        val progress = sel?.progress ?: 100
-        if (progress < 100) {
-            LinearProgressIndicator(
-                progress = { progress / 100f },
-                modifier = Modifier.fillMaxWidth()
+@Composable
+fun ToolbarButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    TextButton(onClick = onClick, enabled = enabled) {
+        Text(label, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+@Composable
+fun TabCountButton(count: Int, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(count.toString(), style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+// Tampilan grid kartu tab ala Chrome (2 kolom)
+@Composable
+fun TabSwitcherScreen(tabs: TabsState, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    val rows = tabs.tabs.toList().chunked(2)
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                onClick = { tabs.undoClose() },
+                enabled = tabs.canUndoClose()
+            ) { Text("Buka lagi") }
+            Text(
+                "${tabs.tabs.size} tab",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
             )
+            TextButton(onClick = onDone) { Text("Selesai") }
         }
+        HorizontalDivider()
 
-        // Konten WebView dari tab yang dipilih
-        if (sel != null) {
-            key(sel.id) {
-                AndroidView(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    factory = {
-                        (sel.webView.parent as? ViewGroup)?.removeView(sel.webView)
-                        sel.webView
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(rows) { pair ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    pair.forEach { t ->
+                        TabCard(
+                            tab = t,
+                            selected = t.id == tabs.selectedId,
+                            modifier = Modifier.weight(1f),
+                            onSelect = {
+                                tabs.select(t.id)
+                                onDone()
+                            },
+                            onRemove = { tabs.close(t.id) }
+                        )
                     }
-                )
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                }
             }
         }
+
+        HorizontalDivider()
+        Row(
+            Modifier.fillMaxWidth().padding(8.dp),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            TextButton(onClick = {
+                tabs.open(Prefs.homepage(ctx))
+                onDone()
+            }) { Text("+ Tab baru") }
+        }
+    }
+}
+
+@Composable
+fun TabCard(
+    tab: BrowserTab,
+    selected: Boolean,
+    modifier: Modifier,
+    onSelect: () -> Unit,
+    onRemove: () -> Unit
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(
+                if (selected) 2.dp else 0.dp,
+                MaterialTheme.colorScheme.primary,
+                RoundedCornerShape(12.dp)
+            )
+            .clickable(onClick = onSelect)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                tab.title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onRemove) { Text("×") }
+        }
+        // Area preview sederhana (inisial situs)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(120.dp)
+                .background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                tab.title.take(1).uppercase(),
+                style = MaterialTheme.typography.displaySmall
+            )
+        }
+        Text(
+            tab.url,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(8.dp)
+        )
     }
 }
 
