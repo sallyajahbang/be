@@ -31,8 +31,6 @@ JNI_FN(void, setBackground)(JNIEnv* env, jobject, jlong h, jobject bitmap) {
     AndroidBitmap_unlockPixels(env, bitmap);
 }
 
-JNI_FN(void, draw)(JNIEnv*, jobject, jlong h, jfloat cx, jfloat cy, jfloat hw, jfloat hh,
-                   jfloat radius, jfloat bezel, jfloat strength, jfloat chroma,
-                   jfloat tint, jfloat dim) {
-    if (h) ptr(h)->draw({cx, cy, hw, hh, radius, bezel, strength, chroma, tint, dim});
+JNI_FN(void, draw)(JNIEnv*, jobject, jlong h, jfloat radius, jfloat bezel, jfloat strength) {
+    if (h) ptr(h)->draw(radius, bezel, strength);
 }

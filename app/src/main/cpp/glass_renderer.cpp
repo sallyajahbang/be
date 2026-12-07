@@ -45,15 +45,9 @@ bool GlassRenderer::init() {
 
     auto loc = [this](const char* name) { return glGetUniformLocation(program_, name); };
     uResolution_ = loc("uResolution");
-    uImageSize_ = loc("uImageSize");
-    uCenter_ = loc("uCenter");
-    uHalfSize_ = loc("uHalfSize");
     uRadius_ = loc("uRadius");
     uBezel_ = loc("uBezel");
     uStrength_ = loc("uStrength");
-    uChroma_ = loc("uChroma");
-    uTint_ = loc("uTint");
-    uDim_ = loc("uDim");
 
     glUseProgram(program_);
     glUniform1i(loc("uBackground"), 0);
@@ -73,17 +67,15 @@ void GlassRenderer::setBackground(const void* rgba, int width, int height, int s
     glBindTexture(GL_TEXTURE_2D, texture_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_MIRRORED_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_MIRRORED_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, strideBytes / 4);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
     glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-    imageW_ = width;
-    imageH_ = height;
 }
 
-void GlassRenderer::draw(const GlassParams& g) {
-    glClearColor(0, 0, 0, 1);
+void GlassRenderer::draw(float radius, float bezel, float strength) {
+    glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
     if (!program_ || !texture_) return;
 
@@ -92,14 +84,8 @@ void GlassRenderer::draw(const GlassParams& g) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texture_);
     glUniform2f(uResolution_, (float) width_, (float) height_);
-    glUniform2f(uImageSize_, (float) imageW_, (float) imageH_);
-    glUniform2f(uCenter_, g.centerX, g.centerY);
-    glUniform2f(uHalfSize_, g.halfW, g.halfH);
-    glUniform1f(uRadius_, g.radius);
-    glUniform1f(uBezel_, g.bezel);
-    glUniform1f(uStrength_, g.strength);
-    glUniform1f(uChroma_, g.chroma);
-    glUniform1f(uTint_, g.tint);
-    glUniform1f(uDim_, g.dim);
+    glUniform1f(uRadius_, radius);
+    glUniform1f(uBezel_, bezel);
+    glUniform1f(uStrength_, strength);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
