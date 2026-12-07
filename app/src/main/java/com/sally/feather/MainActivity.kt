@@ -105,7 +105,7 @@ fun BrowserApp() {
     }
 
     tabs.longPress?.let { target ->
-        LongPressDialog(
+        LiquidMenu(
             target = target,
             tabs = tabs,
             onDismiss = { tabs.longPress = null }
