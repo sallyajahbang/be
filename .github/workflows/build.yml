@@ -15,9 +15,12 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      # Runner sudah punya Android SDK (ANDROID_HOME), tidak perlu setup-android.
+      # sdkmanager tidak ada di PATH runner, jadi cari lewat ANDROID_HOME (versi terbaru).
       - name: Install CMake and NDK
-        run: sdkmanager --install "cmake;3.22.1" "ndk;26.1.10909125"
+        run: |
+          SDKM=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "Using $SDKM"
+          "$SDKM" --install "cmake;3.22.1" "ndk;26.1.10909125"
 
       - uses: gradle/actions/setup-gradle@v5
         with:
