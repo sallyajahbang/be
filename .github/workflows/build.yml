@@ -1,8 +1,7 @@
-name: Build APK
+name: build
 
 on:
   push:
-    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
@@ -16,21 +15,19 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Install SDK packages
-        run: |
-          SDKM=$(ls /usr/local/lib/android/sdk/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n1)
-          echo "sdkmanager: $SDKM"
-          yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" "platforms;android-35" "build-tools;34.0.0" "ndk;26.1.10909125" "cmake;3.22.1" || true
+      - uses: android-actions/setup-android@v3
+
+      - name: Install CMake and NDK
+        run: sdkmanager "cmake;3.22.1" "ndk;26.1.10909125"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: 8.9
+          gradle-version: 8.11.1
 
-      - name: Build release APK
-        run: gradle --no-daemon assembleRelease
+      - name: Build debug APK
+        run: gradle assembleDebug
 
       - uses: actions/upload-artifact@v4
         with:
-          name: SallyCam-apk
-          path: app/build/outputs/apk/release/*.apk
+          name: feather-debug
+          path: app/build/outputs/apk/debug/*.apk
