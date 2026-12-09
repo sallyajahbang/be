@@ -1,4 +1,13 @@
 build/
 .gradle/
-*.apk
+.idea/
+*.iml
 local.properties
+.cxx/
+.externalNativeBuild/
+app/build/
+app/src/main/jniLibs/
+third_party/tdlib-out/
+third_party/openssl-out/
+build-host/
+build-android/

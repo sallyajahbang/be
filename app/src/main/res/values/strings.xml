@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TgClient</string>
+    <string name="connecting">Menghubungkan ke Telegram...</string>
+    <string name="enter_phone">Masukkan nomor telepon (dengan kode negara)</string>
+    <string name="enter_code">Masukkan kode yang dikirim Telegram</string>
+    <string name="enter_password">Masukkan kata sandi 2FA</string>
+    <string name="logged_in">Berhasil masuk</string>
+    <string name="closed">Koneksi ditutup</string>
+    <string name="submit">Lanjut</string>
+</resources>

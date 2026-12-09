@@ -1,0 +1,123 @@
+name: Build Android
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  ABI: arm64-v8a
+  ANDROID_API: 24
+  NDK_VERSION: 27.0.12077973
+  OPENSSL_VERSION: 3.0.15
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependensi host (TDLib butuh gperf dan php)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gperf php-cli ninja-build
+
+      - name: Install NDK
+        run: |
+          sdkmanager --install "ndk;${NDK_VERSION}" > /dev/null
+          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Init submodule TDLib (shallow)
+        run: git submodule update --init --depth 1 third_party/tdlib
+
+      - name: Ambil commit TDLib untuk kunci cache
+        id: tdsha
+        run: echo "sha=$(git -C third_party/tdlib rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache OpenSSL
+        id: cache-ssl
+        uses: actions/cache@v4
+        with:
+          path: third_party/openssl-out
+          key: openssl-${{ env.OPENSSL_VERSION }}-${{ env.ABI }}-api${{ env.ANDROID_API }}-ndk${{ env.NDK_VERSION }}
+
+      - name: Cache TDLib
+        id: cache-tdlib
+        uses: actions/cache@v4
+        with:
+          path: third_party/tdlib-out
+          key: tdlib-${{ env.ABI }}-ndk${{ env.NDK_VERSION }}-${{ steps.tdsha.outputs.sha }}
+
+      - name: Build OpenSSL (hanya jika belum ada di cache)
+        if: steps.cache-ssl.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          curl -fsSL -o openssl.tar.gz "https://www.openssl.org/source/openssl-${OPENSSL_VERSION}.tar.gz"
+          tar xzf openssl.tar.gz
+          cd "openssl-${OPENSSL_VERSION}"
+          export ANDROID_NDK_ROOT="$NDK_HOME"
+          export ANDROID_NDK_HOME="$NDK_HOME"
+          export PATH="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+          ./Configure android-arm64 -D__ANDROID_API__=${ANDROID_API} \
+            --prefix="$GITHUB_WORKSPACE/third_party/openssl-out" \
+            --libdir=lib no-shared no-tests
+          make -j"$(nproc)" build_libs
+          make install_dev
+
+      - name: Build TDLib (hanya jika belum ada di cache)
+        if: steps.cache-tdlib.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          TD_SRC="$GITHUB_WORKSPACE/third_party/tdlib"
+          OUT="$GITHUB_WORKSPACE/third_party/tdlib-out"
+          SSL="$GITHUB_WORKSPACE/third_party/openssl-out"
+
+          # 1. Build host untuk generator kode TDLib
+          cmake -S "$TD_SRC" -B "$GITHUB_WORKSPACE/build-host" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$GITHUB_WORKSPACE/build-host" --target prepare_cross_compiling -j"$(nproc)"
+
+          # 2. Cross compile libtdjson.so untuk Android
+          cmake -S "$TD_SRC" -B "$GITHUB_WORKSPACE/build-android" \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="$ABI" \
+            -DANDROID_PLATFORM="android-$ANDROID_API" \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DOPENSSL_ROOT_DIR="$SSL" \
+            -DOPENSSL_USE_STATIC_LIBS=TRUE
+          cmake --build "$GITHUB_WORKSPACE/build-android" --target tdjson -j"$(nproc)"
+
+          # 3. Simpan artefak yang akan di-cache
+          mkdir -p "$OUT/$ABI"
+          find "$GITHUB_WORKSPACE/build-android" -name 'libtdjson.so' -exec cp {} "$OUT/$ABI/" \;
+          test -f "$OUT/$ABI/libtdjson.so"
+
+      - name: Salin libtdjson ke jniLibs
+        run: |
+          mkdir -p app/src/main/jniLibs/$ABI
+          cp third_party/tdlib-out/$ABI/libtdjson.so app/src/main/jniLibs/$ABI/
+
+      - name: Setup JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.10.2
+
+      - name: Build APK debug
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app/build/outputs/apk/debug/*.apk

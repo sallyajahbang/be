@@ -1,11 +1,14 @@
-cmake_minimum_required(VERSION 3.22.1)
-project(feather)
+cmake_minimum_required(VERSION 3.22)
+project(telegram_bridge)
 
-add_library(feather SHARED blocker.cpp)
+# libtdjson.so hasil build TDLib di workflow, disalin ke jniLibs.
+add_library(tdjson SHARED IMPORTED)
+set_target_properties(tdjson PROPERTIES
+    IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libtdjson.so")
 
-find_library(log-lib log)
-target_link_libraries(feather ${log-lib})
+# Header TDLib ada di root submodule (4 level di atas folder ini).
+set(TDLIB_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/tdlib")
 
-# Efek liquid glass
-add_library(liquidglass SHARED glass_jni.cpp)
-target_link_libraries(liquidglass jnigraphics ${log-lib})
+add_library(telegram_bridge SHARED telegram_bridge.cpp)
+target_include_directories(telegram_bridge PRIVATE "${TDLIB_ROOT}")
+target_link_libraries(telegram_bridge tdjson log)
