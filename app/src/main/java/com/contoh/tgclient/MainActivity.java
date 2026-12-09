@@ -1,5 +1,6 @@
 package com.contoh.tgclient;
 
+import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.View;
@@ -29,7 +30,7 @@ public class MainActivity extends AppCompatActivity {
         inputField = findViewById(R.id.inputField);
         submitButton = findViewById(R.id.submitButton);
 
-        vm = new ViewModelProvider(this).get(TdViewModel.class);
+        vm = new ViewModelProvider((TgApp) getApplication()).get(TdViewModel.class);
         vm.start(getFilesDir().getAbsolutePath() + "/tdlib");
 
         vm.getAuthStep().observe(this, this::onStepChanged);
@@ -62,8 +63,9 @@ public class MainActivity extends AppCompatActivity {
                 showInput(true);
                 break;
             case READY:
-                statusText.setText(R.string.logged_in);
-                showInput(false);
+                // Sudah login: langsung ke daftar chat
+                startActivity(new Intent(this, ChatListActivity.class));
+                finish();
                 break;
             case CLOSED:
                 statusText.setText(R.string.closed);

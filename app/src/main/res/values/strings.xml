@@ -8,4 +8,8 @@
     <string name="logged_in">Berhasil masuk</string>
     <string name="closed">Koneksi ditutup</string>
     <string name="submit">Lanjut</string>
+    <string name="chats">Chat</string>
+    <string name="no_chats">Belum ada chat</string>
+    <string name="message_hint">Tulis pesan...</string>
+    <string name="send">Kirim</string>
 </resources>
