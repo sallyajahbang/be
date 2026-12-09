@@ -26,8 +26,22 @@ jobs:
 
       - name: Install NDK
         run: |
-          sdkmanager --install "ndk;${NDK_VERSION}" > /dev/null
-          echo "NDK_HOME=$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          # sdkmanager tidak ada di PATH pada runner ubuntu-24.04, jadi dicari lewat path-nya
+          SDKM=$(ls -d "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKM" ]; then
+            yes | "$SDKM" --install "ndk;${NDK_VERSION}" > /dev/null || true
+            NDK_PATH="$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}"
+          else
+            echo "sdkmanager tidak ditemukan, pakai NDK preinstalled"
+            NDK_PATH="$ANDROID_NDK_LATEST_HOME"
+          fi
+          if [ ! -d "$NDK_PATH" ]; then
+            echo "NDK tidak ditemukan di $NDK_PATH"
+            ls "$ANDROID_SDK_ROOT/ndk" || true
+            exit 1
+          fi
+          echo "NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "NDK dipakai: $NDK_PATH"
 
       - name: Init submodule TDLib (shallow)
         run: git submodule update --init --depth 1 third_party/tdlib
