@@ -32,6 +32,10 @@ public class TdViewModel extends ViewModel {
         TdNative.execute("{\"@type\":\"setLogVerbosityLevel\",\"new_verbosity_level\":1}");
         clientId = TdNative.nativeCreateClient();
 
+        // TDLib baru mulai mengirim updateAuthorizationState setelah menerima
+        // request pertama. Tanpa ini, layar akan macet di "Menghubungkan...".
+        send("{\"@type\":\"getOption\",\"name\":\"version\"}");
+
         running = true;
         receiver = new Thread(this::receiveLoop, "tdlib-receiver");
         receiver.start();
