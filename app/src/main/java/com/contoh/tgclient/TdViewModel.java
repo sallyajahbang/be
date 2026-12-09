@@ -358,6 +358,7 @@ public class TdViewModel extends ViewModel {
     private final Set<Long> replyFailed = new HashSet<>();
     private long currentChatId = 0;
     private long currentThreadId = 0;
+    private long scanOldest = 0;  // id terlama yang sudah di-scan dari riwayat chat
     private boolean loadingOlder = false;
     private boolean hasMoreOlder = true;
     private boolean archiveMode = false;
@@ -500,7 +501,7 @@ public class TdViewModel extends ViewModel {
                     ChatState s = chats.get(msg.chatId);
                     if (s != null) applyLast(s, m);
                     show = msg.chatId == currentChatId
-                            && (currentThreadId == 0 || msg.threadId == currentThreadId);
+                            && matchesThread(msg.threadId);
                     if (show) currentMessages.put(msg.id, msg);
                 }
                 publishChats();
@@ -515,7 +516,7 @@ public class TdViewModel extends ViewModel {
                 boolean show;
                 synchronized (lock) {
                     show = msg.chatId == currentChatId
-                            && (currentThreadId == 0 || msg.threadId == currentThreadId);
+                            && matchesThread(msg.threadId);
                     if (show) {
                         currentMessages.remove(obj.optLong("old_message_id"));
                         currentMessages.put(msg.id, msg);
@@ -731,6 +732,7 @@ public class TdViewModel extends ViewModel {
             currentMessages.clear();
             loadingOlder = false;
             hasMoreOlder = true;
+            scanOldest = 0;
         }
         // Mengosongkan LiveData dari chat sebelumnya sebelum observer didaftarkan
         messageList.setValue(new ArrayList<>());
@@ -739,7 +741,7 @@ public class TdViewModel extends ViewModel {
         request(obj("@type", "getChat", "chat_id", str(chatId)), chatResp -> {
             if ("error".equals(chatResp.optString("@type"))) {
                 postError(chatResp);
-                requestHistory(chatId, threadId, 0);
+                requestHistory(chatId, threadId, 0, threadId != 0 ? 10 : 1);
                 return;
             }
             JSONObject type = chatResp.optJSONObject("type");
@@ -747,7 +749,7 @@ public class TdViewModel extends ViewModel {
                     && "chatTypeSupergroup".equals(type.optString("@type"));
             if (!isSupergroup) {
                 forumInfo.postValue(new ForumInfo(chatId, false));
-                requestHistory(chatId, threadId, 0);
+                requestHistory(chatId, threadId, 0, threadId != 0 ? 10 : 1);
                 return;
             }
             request(obj("@type", "getSupergroup",
@@ -756,7 +758,7 @@ public class TdViewModel extends ViewModel {
                         && sg.optBoolean("is_forum");
                 forumInfo.postValue(new ForumInfo(chatId, forum));
                 if (!(forum && threadId == 0)) {
-                    requestHistory(chatId, threadId, 0);
+                    requestHistory(chatId, threadId, 0, threadId != 0 ? 10 : 1);
                 }
             });
         });
@@ -770,9 +772,11 @@ public class TdViewModel extends ViewModel {
         }
     }
 
-    // Memuat 50 pesan sebelum fromId. fromId 0 berarti dari pesan terbaru.
-    private void requestHistory(long chatId, long threadId, long fromId) {
-        request(historyRequest(chatId, threadId, fromId, 0, 50), resp -> {
+    // Memuat 50 pesan sebelum fromId (0 = dari yang terbaru).
+    // Mode topik: riwayat chat di-scan lalu difilter per topik. Kalau pesan topik
+    // masih sedikit, scan dilanjutkan otomatis sampai batas pagesLeft.
+    private void requestHistory(long chatId, long threadId, long fromId, int pagesLeft) {
+        request(historyRequest(chatId, fromId, 0, 50), resp -> {
             boolean stillOpen;
             synchronized (lock) {
                 loadingOlder = false;
@@ -785,28 +789,33 @@ public class TdViewModel extends ViewModel {
             }
             JSONArray arr = resp.optJSONArray("messages");
             int n = arr == null ? 0 : arr.length();
+            boolean needMore;
+            long nextFrom;
             synchronized (lock) {
-                if (n == 0) hasMoreOlder = false;
+                if (n == 0) {
+                    hasMoreOlder = false;
+                } else {
+                    scanOldest = oldestIdOf(arr);
+                }
                 mergeMessages(arr);
+                nextFrom = scanOldest;
+                needMore = threadId != 0 && hasMoreOlder && n > 0
+                        && currentMessages.size() < 15 && pagesLeft > 1;
             }
             publishMessages();
+            if (needMore) requestHistory(chatId, threadId, nextFrom, pagesLeft - 1);
         });
     }
 
-    // Lompat ke pesan tertentu (dipakai saat quote reply diklik).
-    // Mengambil pesan di sekitar target, lalu digabung ke daftar.
+    // Lompat ke pesan tertentu: ambil pesan di sekitar target, lalu gabung ke daftar
     public void jumpTo(long messageId) {
         long chatId;
-        long threadId;
-        synchronized (lock) {
-            chatId = currentChatId;
-            threadId = currentThreadId;
-        }
+        synchronized (lock) { chatId = currentChatId; }
         if (chatId == 0) return;
 
-        request(historyRequest(chatId, threadId, messageId, -25, 50), resp -> {
+        request(historyRequest(chatId, messageId, -25, 50), resp -> {
             boolean stillOpen;
-            synchronized (lock) { stillOpen = chatId == currentChatId && threadId == currentThreadId; }
+            synchronized (lock) { stillOpen = chatId == currentChatId; }
             if (!stillOpen) return;
             if ("error".equals(resp.optString("@type"))) {
                 postError(resp);
@@ -822,31 +831,40 @@ public class TdViewModel extends ViewModel {
         });
     }
 
-    private static JSONObject historyRequest(long chatId, long threadId, long fromId, int offset, int limit) {
-        return threadId == 0
-                ? obj("@type", "getChatHistory",
-                        "chat_id", str(chatId),
-                        "from_message_id", str(fromId),
-                        "offset", offset,
-                        "limit", limit,
-                        "only_local", false)
-                : obj("@type", "getMessageThreadHistory",
-                        "chat_id", str(chatId),
-                        "message_id", str(threadId),
-                        "from_message_id", str(fromId),
-                        "offset", offset,
-                        "limit", limit);
+    private static JSONObject historyRequest(long chatId, long fromId, int offset, int limit) {
+        return obj("@type", "getChatHistory",
+                "chat_id", str(chatId),
+                "from_message_id", str(fromId),
+                "offset", offset,
+                "limit", limit,
+                "only_local", false);
     }
 
-    // Harus dipanggil saat memegang lock
+    private static long oldestIdOf(JSONArray arr) {
+        long min = Long.MAX_VALUE;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject m = arr.optJSONObject(i);
+            if (m != null) min = Math.min(min, m.optLong("id"));
+        }
+        return min == Long.MAX_VALUE ? 0 : min;
+    }
+
+    // Dipanggil di dalam lock
+    private boolean matchesThread(long msgThread) {
+        if (currentThreadId == 0) return true;
+        // General topic: pesannya bisa memakai thread id 0 atau 1
+        if (currentThreadId == 1) return msgThread == 0 || msgThread == 1;
+        return msgThread == currentThreadId;
+    }
+
+    // Dipanggil di dalam lock
     private void mergeMessages(JSONArray arr) {
         if (arr == null) return;
         for (int i = 0; i < arr.length(); i++) {
             JSONObject m = arr.optJSONObject(i);
-            if (m != null) {
-                ChatMsg cm = parseMsg(m);
-                currentMessages.putIfAbsent(cm.id, cm);
-            }
+            if (m == null) continue;
+            ChatMsg cm = parseMsg(m);
+            if (matchesThread(cm.threadId)) currentMessages.putIfAbsent(cm.id, cm);
         }
     }
 
@@ -854,15 +872,22 @@ public class TdViewModel extends ViewModel {
     public void loadOlder() {
         long chatId;
         long threadId;
-        long oldest;
+        long from;
         synchronized (lock) {
-            if (loadingOlder || !hasMoreOlder || currentChatId == 0 || currentMessages.isEmpty()) return;
+            long firstKey = currentMessages.isEmpty() ? 0 : currentMessages.firstKey();
+            if (scanOldest == 0) {
+                from = firstKey;
+            } else if (firstKey == 0) {
+                from = scanOldest;
+            } else {
+                from = Math.min(scanOldest, firstKey);
+            }
+            if (loadingOlder || !hasMoreOlder || currentChatId == 0 || from == 0) return;
             loadingOlder = true;
             chatId = currentChatId;
             threadId = currentThreadId;
-            oldest = currentMessages.firstKey();
         }
-        requestHistory(chatId, threadId, oldest);
+        requestHistory(chatId, threadId, from, 1);
     }
 
     public void sendText(String text) {
@@ -998,6 +1023,13 @@ public class TdViewModel extends ViewModel {
 
     // Ketuk: unduh lalu buka/putar. Tekan lama: unduh lalu simpan ke Downloads.
     public void requestFile(MediaView mv, boolean save) {
+        boolean downloading;
+        synchronized (lock) { downloading = requestedFiles.contains(mv.fileId); }
+        if (downloading) {
+            // Ketuk lagi saat sedang mengunduh = batalkan
+            cancelDownload(mv.fileId);
+            return;
+        }
         FileState st;
         synchronized (lock) { st = fileStates.get(mv.fileId); }
         boolean done = st != null ? st.completed : mv.completed;
@@ -1010,6 +1042,19 @@ public class TdViewModel extends ViewModel {
             pendingFiles.put(mv.fileId, new PendingFile(mv, save));
         }
         ensureDownload(mv.fileId);
+    }
+
+    private void cancelDownload(int fileId) {
+        synchronized (lock) {
+            requestedFiles.remove(fileId);
+            pendingFiles.remove(fileId);
+        }
+        send(obj(
+                "@type", "cancelDownloadFile",
+                "file_id", fileId,
+                "only_if_pending", false).toString());
+        errorMessage.postValue("Unduhan dibatalkan");
+        publishMessages();
     }
 
     private void ensureDownload(int fileId) {
