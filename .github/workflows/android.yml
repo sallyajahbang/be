@@ -110,9 +110,14 @@ jobs:
           cmake --build "$GITHUB_WORKSPACE/build-android" --target tdjson -j"$(nproc)"
 
           # 3. Simpan artefak yang akan di-cache
-          mkdir -p "$OUT/$ABI"
+          mkdir -p "$OUT/$ABI" "$OUT/include/td/telegram"
           find "$GITHUB_WORKSPACE/build-android" -name 'libtdjson.so' -exec cp {} "$OUT/$ABI/" \;
           test -f "$OUT/$ABI/libtdjson.so"
+
+          # Header publik + tdjson_export.h (yang dibuat CMake di folder build)
+          cp "$TD_SRC/td/telegram/td_json_client.h" "$OUT/include/td/telegram/"
+          find "$GITHUB_WORKSPACE/build-android" -name 'tdjson_export.h' -exec cp {} "$OUT/include/td/telegram/" \;
+          test -f "$OUT/include/td/telegram/tdjson_export.h"
 
       - name: Salin libtdjson ke jniLibs
         run: |
