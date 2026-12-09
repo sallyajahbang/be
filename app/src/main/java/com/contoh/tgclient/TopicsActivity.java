@@ -45,6 +45,7 @@ public class TopicsActivity extends AppCompatActivity {
             i.putExtra(ChatActivity.EXTRA_TITLE, chatTitle);
             i.putExtra(ChatActivity.EXTRA_THREAD_ID, topic.threadId);
             i.putExtra(ChatActivity.EXTRA_THREAD_TITLE, topic.name);
+            i.putExtra(ChatActivity.EXTRA_FROM_TOPICS, true);
             startActivity(i);
         });
         rv.setAdapter(adapter);

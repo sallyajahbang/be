@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -21,9 +22,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /*
- * Catatan: TDLib JSON mengirim int64 sebagai string, jadi semua ID
- * dikirim lewat str(...) dan dibaca lewat optLong(...).
- * Semua method yang menyentuh activity (openChat, loadTopics) dipanggil dari main thread.
+ * Catatan: TDLib JSON mengirim int64 sebagai string, jadi ID int64 dikirim
+ * lewat str(...) dan dibaca lewat optLong(...).
+ * openChat, loadTopics, dan requestFile dipanggil dari main thread.
  */
 public class TdViewModel extends ViewModel {
 
@@ -61,6 +62,42 @@ public class TdViewModel extends ViewModel {
         public int hashCode() { return Long.hashCode(id); }
     }
 
+    public static final class MediaView {
+        public final int fileId;
+        public final String kind;
+        public final String name;
+        public final String mime;
+        public final String status;   // teks status di bawah pesan, kosong jika tidak perlu
+        public final String path;     // kosong jika belum selesai diunduh
+        public final boolean completed;
+        public final boolean image;   // foto atau stiker gambar, ditampilkan inline
+
+        MediaView(int fileId, String kind, String name, String mime, String status,
+                  String path, boolean completed, boolean image) {
+            this.fileId = fileId;
+            this.kind = kind;
+            this.name = name;
+            this.mime = mime;
+            this.status = status;
+            this.path = path;
+            this.completed = completed;
+            this.image = image;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof MediaView)) return false;
+            MediaView m = (MediaView) o;
+            return fileId == m.fileId && completed == m.completed && image == m.image
+                    && Objects.equals(name, m.name) && Objects.equals(mime, m.mime)
+                    && Objects.equals(status, m.status) && Objects.equals(path, m.path);
+        }
+
+        @Override
+        public int hashCode() { return fileId; }
+    }
+
     public static final class MessageItem {
         public final long id;
         public final boolean outgoing;
@@ -68,14 +105,17 @@ public class TdViewModel extends ViewModel {
         public final String text;
         public final boolean service;
         public final int date;
+        public final MediaView media;
 
-        MessageItem(long id, boolean outgoing, String senderName, String text, boolean service, int date) {
+        MessageItem(long id, boolean outgoing, String senderName, String text,
+                    boolean service, int date, MediaView media) {
             this.id = id;
             this.outgoing = outgoing;
             this.senderName = senderName;
             this.text = text;
             this.service = service;
             this.date = date;
+            this.media = media;
         }
 
         @Override
@@ -84,7 +124,8 @@ public class TdViewModel extends ViewModel {
             if (!(o instanceof MessageItem)) return false;
             MessageItem m = (MessageItem) o;
             return id == m.id && outgoing == m.outgoing && service == m.service
-                    && Objects.equals(senderName, m.senderName) && Objects.equals(text, m.text);
+                    && Objects.equals(senderName, m.senderName) && Objects.equals(text, m.text)
+                    && Objects.equals(media, m.media);
         }
 
         @Override
@@ -124,7 +165,22 @@ public class TdViewModel extends ViewModel {
         }
     }
 
-    // ===== State mutable (hanya diakses di dalam lock) =====
+    // Kejadian satu kali: file selesai diunduh dan siap dibuka/disimpan
+    public static final class FileEvent {
+        public final int fileId;
+        public final String path;
+        public final MediaView media;
+        public final boolean save;
+
+        FileEvent(int fileId, String path, MediaView media, boolean save) {
+            this.fileId = fileId;
+            this.path = path;
+            this.media = media;
+            this.save = save;
+        }
+    }
+
+    // ===== State internal =====
 
     private static final class ChatState {
         final long id;
@@ -138,6 +194,36 @@ public class TdViewModel extends ViewModel {
         ChatState(long id) { this.id = id; }
     }
 
+    private static final class FileState {
+        final String path;
+        final boolean completed;
+        final long downloaded;
+        final long size;
+
+        FileState(String path, boolean completed, long downloaded, long size) {
+            this.path = path;
+            this.completed = completed;
+            this.downloaded = downloaded;
+            this.size = size;
+        }
+    }
+
+    private static final class MediaRef {
+        final int fileId;
+        final String kind;
+        final String name;
+        final String mime;
+        final FileState initial;
+
+        MediaRef(int fileId, String kind, String name, String mime, FileState initial) {
+            this.fileId = fileId;
+            this.kind = kind;
+            this.name = name;
+            this.mime = mime;
+            this.initial = initial;
+        }
+    }
+
     private static final class ChatMsg {
         final long id;
         final long chatId;
@@ -148,9 +234,10 @@ public class TdViewModel extends ViewModel {
         final boolean service;
         final String text;
         final int date;
+        final MediaRef media;
 
         ChatMsg(long id, long chatId, long threadId, long senderUserId, long senderChatId,
-                boolean outgoing, boolean service, String text, int date) {
+                boolean outgoing, boolean service, String text, int date, MediaRef media) {
             this.id = id;
             this.chatId = chatId;
             this.threadId = threadId;
@@ -160,6 +247,17 @@ public class TdViewModel extends ViewModel {
             this.service = service;
             this.text = text;
             this.date = date;
+            this.media = media;
+        }
+    }
+
+    private static final class PendingFile {
+        final MediaView media;
+        final boolean save;
+
+        PendingFile(MediaView media, boolean save) {
+            this.media = media;
+            this.save = save;
         }
     }
 
@@ -171,6 +269,7 @@ public class TdViewModel extends ViewModel {
     private final MutableLiveData<List<MessageItem>> messageList = new MutableLiveData<>(new ArrayList<>());
     private final MutableLiveData<List<TopicItem>> topicList = new MutableLiveData<>(new ArrayList<>());
     private final MutableLiveData<ForumInfo> forumInfo = new MutableLiveData<>();
+    private final MutableLiveData<FileEvent> fileEvent = new MutableLiveData<>();
 
     public LiveData<AuthStep> getAuthStep() { return authStep; }
     public LiveData<String> getErrorMessage() { return errorMessage; }
@@ -178,10 +277,12 @@ public class TdViewModel extends ViewModel {
     public LiveData<List<MessageItem>> getMessageList() { return messageList; }
     public LiveData<List<TopicItem>> getTopicList() { return topicList; }
     public LiveData<ForumInfo> getForumInfo() { return forumInfo; }
+    public LiveData<FileEvent> getFileEvent() { return fileEvent; }
 
     public void consumeError() { errorMessage.setValue(null); }
+    public void consumeFileEvent() { fileEvent.setValue(null); }
 
-    // ===== State internal =====
+    // ===== State bersama =====
 
     private final Object lock = new Object();
     private final Map<Long, ChatState> chats = new HashMap<>();
@@ -193,6 +294,11 @@ public class TdViewModel extends ViewModel {
     private boolean loadingOlder = false;
     private boolean hasMoreOlder = true;
     private boolean archiveMode = false;
+
+    private final Map<Integer, FileState> fileStates = new HashMap<>();
+    private final Set<Integer> requestedFiles = new HashSet<>();
+    private final Map<Integer, PendingFile> pendingFiles = new HashMap<>();
+    private long lastFilePublish = 0;
 
     private final Map<String, Consumer<JSONObject>> callbacks = new ConcurrentHashMap<>();
     private final AtomicLong extraCounter = new AtomicLong();
@@ -383,6 +489,30 @@ public class TdViewModel extends ViewModel {
                 break;
             }
 
+            case "updateFile": {
+                JSONObject f = obj.optJSONObject("file");
+                if (f == null) break;
+                int id = f.optInt("id");
+                FileState st = fileFrom(f);
+                PendingFile pend = null;
+                boolean publish;
+                synchronized (lock) {
+                    fileStates.put(id, st);
+                    if (st.completed) {
+                        requestedFiles.remove(id);
+                        pend = pendingFiles.remove(id);
+                    }
+                    long now = System.currentTimeMillis();
+                    publish = st.completed || now - lastFilePublish > 500;
+                    if (publish) lastFilePublish = now;
+                }
+                if (pend != null && !st.path.isEmpty()) {
+                    fileEvent.postValue(new FileEvent(id, st.path, pend.media, pend.save));
+                }
+                if (publish) publishMessages();
+                break;
+            }
+
             case "error":
                 errorMessage.postValue(obj.optString("message"));
                 break;
@@ -447,7 +577,7 @@ public class TdViewModel extends ViewModel {
 
     // ===== Daftar chat (main & archive) =====
 
-    // loadChats dipanggil berulang sampai TDLib mengembalikan 404 (semua chat sudah dimuat)
+    // Dipanggil berulang sampai TDLib mengembalikan 404 (semua chat sudah dimuat)
     private void loadChats(String listType) {
         request(obj(
                 "@type", "loadChats",
@@ -506,6 +636,8 @@ public class TdViewModel extends ViewModel {
             loadingOlder = false;
             hasMoreOlder = true;
         }
+        // Mengosongkan LiveData dari chat sebelumnya, supaya observer baru
+        // tidak menerima nilai lama (misalnya ForumInfo chat lain).
         messageList.setValue(new ArrayList<>());
         forumInfo.setValue(null);
 
@@ -625,6 +757,7 @@ public class TdViewModel extends ViewModel {
     private void publishMessages() {
         List<MessageItem> out = new ArrayList<>();
         Set<Long> unknownUsers = new HashSet<>();
+        List<Integer> autoDownload = new ArrayList<>();
         synchronized (lock) {
             for (ChatMsg m : currentMessages.values()) {
                 String name = "";
@@ -641,11 +774,22 @@ public class TdViewModel extends ViewModel {
                         if (s != null) name = s.title;
                     }
                 }
-                out.add(new MessageItem(m.id, m.outgoing, name, m.text, m.service, m.date));
+
+                MediaView mv = null;
+                if (m.media != null) {
+                    FileState st = fileStates.get(m.media.fileId);
+                    if (st == null) st = m.media.initial;
+                    mv = buildMediaView(m.media, st, requestedFiles.contains(m.media.fileId));
+                    // Foto dan stiker gambar diunduh otomatis supaya bisa dilihat inline
+                    if (mv.image && !mv.completed) autoDownload.add(m.media.fileId);
+                }
+
+                out.add(new MessageItem(m.id, m.outgoing, name, m.text, m.service, m.date, mv));
             }
         }
         messageList.postValue(out);
         for (long uid : unknownUsers) fetchUser(uid);
+        for (int fid : autoDownload) ensureDownload(fid);
     }
 
     private void fetchUser(long userId) {
@@ -661,6 +805,75 @@ public class TdViewModel extends ViewModel {
             // Hanya publish saat berhasil, supaya tidak terjadi loop saat getUser gagal
             if (ok) publishMessages();
         });
+    }
+
+    // ===== Media: unduh, buka, simpan =====
+
+    // Ketuk: unduh lalu buka. Tekan lama: unduh lalu simpan ke Downloads.
+    public void requestFile(MediaView mv, boolean save) {
+        FileState st;
+        synchronized (lock) { st = fileStates.get(mv.fileId); }
+        boolean done = st != null ? st.completed : mv.completed;
+        String path = st != null ? st.path : mv.path;
+        if (done && !path.isEmpty()) {
+            fileEvent.postValue(new FileEvent(mv.fileId, path, mv, save));
+            return;
+        }
+        synchronized (lock) {
+            pendingFiles.put(mv.fileId, new PendingFile(mv, save));
+        }
+        ensureDownload(mv.fileId);
+    }
+
+    private void ensureDownload(int fileId) {
+        synchronized (lock) {
+            FileState st = fileStates.get(fileId);
+            if (st != null && st.completed) return;
+            if (!requestedFiles.add(fileId)) return;
+        }
+        send(obj(
+                "@type", "downloadFile",
+                "file_id", fileId,
+                "priority", 16,
+                "offset", str(0),
+                "limit", str(0),
+                "synchronous", false).toString());
+    }
+
+    private static MediaView buildMediaView(MediaRef r, FileState st, boolean downloading) {
+        boolean completed = st != null && st.completed && !st.path.isEmpty();
+        String path = completed ? st.path : "";
+        long size = st != null && st.size > 0 ? st.size : r.initial.size;
+        boolean image = r.mime.startsWith("image/");
+
+        String status;
+        if (completed) {
+            status = image ? "" : humanSize(size) + " · ketuk untuk buka";
+        } else if (downloading) {
+            long downloaded = st == null ? 0 : st.downloaded;
+            int percent = size > 0 ? (int) (downloaded * 100 / size) : 0;
+            status = "Mengunduh " + percent + "%";
+        } else {
+            status = humanSize(size) + " · ketuk untuk unduh";
+        }
+        return new MediaView(r.fileId, r.kind, r.name, r.mime, status, path, completed, image);
+    }
+
+    private static String humanSize(long bytes) {
+        if (bytes <= 0) return "";
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+    }
+
+    private static FileState fileFrom(JSONObject f) {
+        JSONObject local = f.optJSONObject("local");
+        String path = local == null ? "" : local.optString("path");
+        boolean completed = local != null && local.optBoolean("is_downloading_completed");
+        long downloaded = local == null ? 0 : local.optLong("downloaded_size");
+        long size = f.optLong("size");
+        if (size == 0) size = f.optLong("expected_size");
+        return new FileState(path, completed, downloaded, size);
     }
 
     // ===== Topik forum =====
@@ -721,13 +934,14 @@ public class TdViewModel extends ViewModel {
                 m.optBoolean("is_outgoing"),
                 isServiceType(type),
                 describe(content),
-                m.optInt("date"));
+                m.optInt("date"),
+                extractMedia(content));
     }
 
     private static ChatMsg withContent(ChatMsg old, JSONObject content) {
         String type = content.optString("@type");
         return new ChatMsg(old.id, old.chatId, old.threadId, old.senderUserId, old.senderChatId,
-                old.outgoing, isServiceType(type), describe(content), old.date);
+                old.outgoing, isServiceType(type), describe(content), old.date, extractMedia(content));
     }
 
     // Tipe pesan yang ditampilkan sebagai pesan sistem (di tengah)
@@ -742,6 +956,80 @@ public class TdViewModel extends ViewModel {
                 || t.equals("messageScreenshotTaken")
                 || t.equals("messageCustomServiceAction")
                 || t.equals("messageGameScoreSet");
+    }
+
+    // Ambil referensi file dari pesan media. Null jika bukan media.
+    private static MediaRef extractMedia(JSONObject c) {
+        if (c == null) return null;
+        switch (c.optString("@type")) {
+            case "messagePhoto": {
+                JSONObject photo = c.optJSONObject("photo");
+                JSONArray sizes = photo == null ? null : photo.optJSONArray("sizes");
+                if (sizes == null || sizes.length() == 0) return null;
+                JSONObject largest = sizes.optJSONObject(sizes.length() - 1);
+                return fileRef(largest == null ? null : largest.optJSONObject("photo"),
+                        "PHOTO", "", "image/jpeg");
+            }
+            case "messageVideo":
+                return mediaFrom(c.optJSONObject("video"), "video", "VIDEO", null);
+            case "messageAnimation":
+                return mediaFrom(c.optJSONObject("animation"), "animation", "ANIMATION", null);
+            case "messageAudio":
+                return mediaFrom(c.optJSONObject("audio"), "audio", "AUDIO", null);
+            case "messageVoiceNote":
+                return mediaFrom(c.optJSONObject("voice_note"), "voice", "VOICE", null);
+            case "messageVideoNote":
+                return mediaFrom(c.optJSONObject("video_note"), "video", "VIDEO_NOTE", "video/mp4");
+            case "messageDocument":
+                return mediaFrom(c.optJSONObject("document"), "document", "DOCUMENT", null);
+            case "messageSticker": {
+                JSONObject s = c.optJSONObject("sticker");
+                if (s == null) return null;
+                JSONObject fmt = s.optJSONObject("format");
+                String fmtType = fmt == null ? "" : fmt.optString("@type");
+                String mime;
+                switch (fmtType) {
+                    case "stickerFormatWebp": mime = "image/webp"; break;
+                    case "stickerFormatWebm": mime = "video/webm"; break;
+                    default: mime = "application/x-tgsticker"; break;
+                }
+                return fileRef(s.optJSONObject("sticker"), "STICKER", "", mime);
+            }
+            default:
+                return null;
+        }
+    }
+
+    private static MediaRef mediaFrom(JSONObject parent, String fileKey, String kind, String mime) {
+        if (parent == null) return null;
+        String name = parent.optString("file_name");
+        String m = mime != null ? mime : parent.optString("mime_type");
+        return fileRef(parent.optJSONObject(fileKey), kind, name, m);
+    }
+
+    private static MediaRef fileRef(JSONObject file, String kind, String name, String mime) {
+        if (file == null) return null;
+        int id = file.optInt("id");
+        String m = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
+        String n = name == null || name.isEmpty()
+                ? kind.toLowerCase(Locale.ROOT) + "_" + id + "." + extFor(m)
+                : name;
+        return new MediaRef(id, kind, n, m, fileFrom(file));
+    }
+
+    private static String extFor(String mime) {
+        switch (mime) {
+            case "image/jpeg": return "jpg";
+            case "image/png": return "png";
+            case "image/webp": return "webp";
+            case "image/gif": return "gif";
+            case "video/mp4": return "mp4";
+            case "video/webm": return "webm";
+            case "audio/mpeg": return "mp3";
+            case "audio/ogg": return "ogg";
+            case "application/pdf": return "pdf";
+            default: return "bin";
+        }
     }
 
     // Teks yang bisa dibaca untuk semua tipe pesan
@@ -767,7 +1055,7 @@ public class TdViewModel extends ViewModel {
             case "messageVoiceNote":
                 return withCaption("[Pesan suara]" + durationSuffix(c.optJSONObject("voice_note")), caption);
             case "messageVideoNote":
-                return "[Video singkat]";
+                return "[Video singkat]" + durationSuffix(c.optJSONObject("video_note"));
             case "messageSticker": {
                 JSONObject s = c.optJSONObject("sticker");
                 return "[Stiker] " + (s == null ? "" : s.optString("emoji"));

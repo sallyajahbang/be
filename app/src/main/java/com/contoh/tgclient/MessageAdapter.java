@@ -5,6 +5,7 @@ import android.view.Gravity;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -14,6 +15,11 @@ import androidx.recyclerview.widget.ListAdapter;
 import androidx.recyclerview.widget.RecyclerView;
 
 public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, MessageAdapter.VH> {
+
+    public interface OnMediaClick {
+        // save = false: buka. save = true: simpan ke Downloads (tekan lama).
+        void onClick(TdViewModel.MediaView media, boolean save);
+    }
 
     private static final int TYPE_MESSAGE = 0;
     private static final int TYPE_SERVICE = 1;
@@ -33,8 +39,11 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
                 }
             };
 
-    public MessageAdapter() {
+    private final OnMediaClick mediaListener;
+
+    public MessageAdapter(OnMediaClick mediaListener) {
         super(DIFF);
+        this.mediaListener = mediaListener;
     }
 
     @Override
@@ -74,12 +83,53 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
             h.name.setText(m.senderName);
         }
         h.text.setText(m.text);
+
+        final TdViewModel.MediaView media = m.media;
+        if (media == null) {
+            h.image.setVisibility(View.GONE);
+            h.image.setImageDrawable(null);
+            h.image.setTag(null);
+            h.mediaStatus.setVisibility(View.GONE);
+            return;
+        }
+
+        View.OnClickListener open = v -> mediaListener.onClick(media, false);
+        View.OnLongClickListener save = v -> {
+            mediaListener.onClick(media, true);
+            return true;
+        };
+
+        boolean showImage = media.image && !media.path.isEmpty();
+        if (showImage) {
+            h.image.setVisibility(View.VISIBLE);
+            ImageLoader.load(h.image, media.path, 800);
+            h.mediaStatus.setVisibility(View.GONE);
+        } else {
+            h.image.setVisibility(View.GONE);
+            h.image.setImageDrawable(null);
+            h.image.setTag(null);
+            if (media.status.isEmpty()) {
+                h.mediaStatus.setVisibility(View.GONE);
+            } else {
+                h.mediaStatus.setVisibility(View.VISIBLE);
+                h.mediaStatus.setText(media.status);
+            }
+        }
+
+        h.image.setOnClickListener(open);
+        h.image.setOnLongClickListener(save);
+        h.mediaStatus.setOnClickListener(open);
+        h.mediaStatus.setOnLongClickListener(save);
+        h.text.setOnClickListener(media.completed ? open : null);
+        h.text.setOnLongClickListener(media.completed ? save : null);
     }
 
     static final class VH extends RecyclerView.ViewHolder {
         LinearLayout root;
         LinearLayout bubble;
         TextView name;
+        ImageView image;
+        TextView mediaStatus;
         TextView text;
         TextView serviceText;
 
@@ -91,6 +141,8 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
                 root = v.findViewById(R.id.messageRoot);
                 bubble = v.findViewById(R.id.messageBubble);
                 name = v.findViewById(R.id.messageName);
+                image = v.findViewById(R.id.messageImage);
+                mediaStatus = v.findViewById(R.id.messageMedia);
                 text = v.findViewById(R.id.messageText);
             }
         }
