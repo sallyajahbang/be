@@ -100,7 +100,13 @@ jobs:
             -DANDROID_STL=c++_shared \
             -DCMAKE_BUILD_TYPE=Release \
             -DOPENSSL_ROOT_DIR="$SSL" \
-            -DOPENSSL_USE_STATIC_LIBS=TRUE
+            -DOPENSSL_USE_STATIC_LIBS=TRUE \
+            -DOPENSSL_INCLUDE_DIR="$SSL/include" \
+            -DOPENSSL_CRYPTO_LIBRARY="$SSL/lib/libcrypto.a" \
+            -DOPENSSL_SSL_LIBRARY="$SSL/lib/libssl.a" \
+            -DCMAKE_FIND_ROOT_PATH="$SSL" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH
           cmake --build "$GITHUB_WORKSPACE/build-android" --target tdjson -j"$(nproc)"
 
           # 3. Simpan artefak yang akan di-cache
