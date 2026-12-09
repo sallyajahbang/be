@@ -2,6 +2,8 @@ package com.contoh.tgclient;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.Menu;
+import android.view.MenuItem;
 import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -21,7 +23,6 @@ public class ChatListActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_chat_list);
-        setTitle(R.string.chats);
 
         emptyText = findViewById(R.id.emptyText);
 
@@ -46,5 +47,37 @@ public class ChatListActivity extends AppCompatActivity {
                 vm.consumeError();
             }
         });
+
+        updateTitle();
+    }
+
+    private void updateTitle() {
+        setTitle(vm.isArchiveMode() ? R.string.archive_title : R.string.chats);
+    }
+
+    @Override
+    public boolean onCreateOptionsMenu(Menu menu) {
+        getMenuInflater().inflate(R.menu.menu_chat_list, menu);
+        return true;
+    }
+
+    @Override
+    public boolean onPrepareOptionsMenu(Menu menu) {
+        MenuItem item = menu.findItem(R.id.menu_archive);
+        if (item != null) {
+            item.setTitle(vm.isArchiveMode() ? R.string.show_chats : R.string.show_archive);
+        }
+        return super.onPrepareOptionsMenu(menu);
+    }
+
+    @Override
+    public boolean onOptionsItemSelected(MenuItem item) {
+        if (item.getItemId() == R.id.menu_archive) {
+            vm.setArchiveMode(!vm.isArchiveMode());
+            updateTitle();
+            invalidateOptionsMenu();
+            return true;
+        }
+        return super.onOptionsItemSelected(item);
     }
 }

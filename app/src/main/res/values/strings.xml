@@ -9,7 +9,12 @@
     <string name="closed">Koneksi ditutup</string>
     <string name="submit">Lanjut</string>
     <string name="chats">Chat</string>
+    <string name="archive_title">Arsip</string>
+    <string name="show_archive">Tampilkan arsip</string>
+    <string name="show_chats">Tampilkan chat</string>
     <string name="no_chats">Belum ada chat</string>
+    <string name="topics">Topik</string>
+    <string name="no_topics">Belum ada topik</string>
     <string name="message_hint">Tulis pesan...</string>
     <string name="send">Kirim</string>
 </resources>

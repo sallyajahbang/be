@@ -29,6 +29,11 @@
             android:exported="false"
             android:parentActivityName=".ChatListActivity" />
 
+        <activity
+            android:name=".TopicsActivity"
+            android:exported="false"
+            android:parentActivityName=".ChatListActivity" />
+
     </application>
 
 </manifest>
