@@ -38,6 +38,11 @@
             android:name=".ImageViewerActivity"
             android:exported="false" />
 
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:parentActivityName=".ChatActivity" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

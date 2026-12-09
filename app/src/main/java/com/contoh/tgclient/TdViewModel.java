@@ -9,6 +9,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -18,17 +19,29 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /*
- * Catatan: TDLib JSON mengirim int64 sebagai string, jadi ID int64 dikirim
- * lewat str(...) dan dibaca lewat optLong(...).
- * openChat, loadTopics, dan requestFile dipanggil dari main thread.
+ * TDLib JSON mengirim int64 sebagai string. ID dikirim lewat str(...) dan dibaca lewat optLong(...).
+ * openChat, loadTopics, requestFile, dan jumpTo dipanggil dari main thread.
  */
 public class TdViewModel extends ViewModel {
 
     public enum AuthStep { INIT, PHONE, CODE, PASSWORD, READY, CLOSED }
+
+    private static final Set<String> VISUAL_KINDS =
+            new HashSet<>(Arrays.asList("PHOTO", "STICKER", "VIDEO", "ANIMATION", "VIDEO_NOTE"));
+    private static final Set<String> PLAYABLE_KINDS =
+            new HashSet<>(Arrays.asList("VIDEO", "ANIMATION", "VIDEO_NOTE", "AUDIO", "VOICE"));
+
+    // Batas cache media: 1 GB, dan file yang tidak dibuka 30 hari akan dihapus
+    private static final long STORAGE_LIMIT_BYTES = 1024L * 1024L * 1024L;
+    private static final int STORAGE_TTL_SECONDS = 30 * 24 * 60 * 60;
+    private static final long CLEANUP_INTERVAL_SECONDS = 6L * 60 * 60;
 
     // ===== Model untuk UI (immutable) =====
 
@@ -67,13 +80,18 @@ public class TdViewModel extends ViewModel {
         public final String kind;
         public final String name;
         public final String mime;
-        public final String status;   // teks status di bawah pesan, kosong jika tidak perlu
-        public final String path;     // kosong jika belum selesai diunduh
-        public final boolean completed;
-        public final boolean image;   // foto atau stiker gambar, ditampilkan inline
+        public final String status;     // teks di bawah media, kosong jika tidak perlu
+        public final String path;       // file penuh, kosong jika belum diunduh
+        public final boolean completed; // file penuh sudah ada
+        public final String thumbPath;  // thumbnail, kosong jika belum diunduh
+        public final int width;         // dimensi untuk ukuran placeholder
+        public final int height;
+        public final boolean visual;    // tampil sebagai thumbnail, selain itu sebagai kartu
+        public final boolean playable;  // bisa diputar di pemutar bawaan
 
-        MediaView(int fileId, String kind, String name, String mime, String status,
-                  String path, boolean completed, boolean image) {
+        MediaView(int fileId, String kind, String name, String mime, String status, String path,
+                  boolean completed, String thumbPath, int width, int height,
+                  boolean visual, boolean playable) {
             this.fileId = fileId;
             this.kind = kind;
             this.name = name;
@@ -81,7 +99,11 @@ public class TdViewModel extends ViewModel {
             this.status = status;
             this.path = path;
             this.completed = completed;
-            this.image = image;
+            this.thumbPath = thumbPath;
+            this.width = width;
+            this.height = height;
+            this.visual = visual;
+            this.playable = playable;
         }
 
         @Override
@@ -89,13 +111,38 @@ public class TdViewModel extends ViewModel {
             if (this == o) return true;
             if (!(o instanceof MediaView)) return false;
             MediaView m = (MediaView) o;
-            return fileId == m.fileId && completed == m.completed && image == m.image
+            return fileId == m.fileId && completed == m.completed && width == m.width
+                    && height == m.height && visual == m.visual && playable == m.playable
                     && Objects.equals(name, m.name) && Objects.equals(mime, m.mime)
-                    && Objects.equals(status, m.status) && Objects.equals(path, m.path);
+                    && Objects.equals(status, m.status) && Objects.equals(path, m.path)
+                    && Objects.equals(thumbPath, m.thumbPath);
         }
 
         @Override
         public int hashCode() { return fileId; }
+    }
+
+    public static final class ReplyView {
+        public final long targetId;
+        public final String name;
+        public final String text;
+
+        ReplyView(long targetId, String name, String text) {
+            this.targetId = targetId;
+            this.name = name;
+            this.text = text;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof ReplyView)) return false;
+            ReplyView r = (ReplyView) o;
+            return targetId == r.targetId && Objects.equals(name, r.name) && Objects.equals(text, r.text);
+        }
+
+        @Override
+        public int hashCode() { return Long.hashCode(targetId); }
     }
 
     public static final class MessageItem {
@@ -106,9 +153,10 @@ public class TdViewModel extends ViewModel {
         public final boolean service;
         public final int date;
         public final MediaView media;
+        public final ReplyView reply;
 
-        MessageItem(long id, boolean outgoing, String senderName, String text,
-                    boolean service, int date, MediaView media) {
+        MessageItem(long id, boolean outgoing, String senderName, String text, boolean service,
+                    int date, MediaView media, ReplyView reply) {
             this.id = id;
             this.outgoing = outgoing;
             this.senderName = senderName;
@@ -116,6 +164,7 @@ public class TdViewModel extends ViewModel {
             this.service = service;
             this.date = date;
             this.media = media;
+            this.reply = reply;
         }
 
         @Override
@@ -125,7 +174,7 @@ public class TdViewModel extends ViewModel {
             MessageItem m = (MessageItem) o;
             return id == m.id && outgoing == m.outgoing && service == m.service
                     && Objects.equals(senderName, m.senderName) && Objects.equals(text, m.text)
-                    && Objects.equals(media, m.media);
+                    && Objects.equals(media, m.media) && Objects.equals(reply, m.reply);
         }
 
         @Override
@@ -165,7 +214,7 @@ public class TdViewModel extends ViewModel {
         }
     }
 
-    // Kejadian satu kali: file selesai diunduh dan siap dibuka/disimpan
+    // Kejadian satu kali: file penuh selesai diunduh dan siap dibuka atau disimpan
     public static final class FileEvent {
         public final int fileId;
         public final String path;
@@ -197,12 +246,14 @@ public class TdViewModel extends ViewModel {
     private static final class FileState {
         final String path;
         final boolean completed;
+        final boolean active;
         final long downloaded;
         final long size;
 
-        FileState(String path, boolean completed, long downloaded, long size) {
+        FileState(String path, boolean completed, boolean active, long downloaded, long size) {
             this.path = path;
             this.completed = completed;
+            this.active = active;
             this.downloaded = downloaded;
             this.size = size;
         }
@@ -214,13 +265,24 @@ public class TdViewModel extends ViewModel {
         final String name;
         final String mime;
         final FileState initial;
+        final int thumbFileId;     // 0 jika tidak ada thumbnail
+        final FileState thumbInitial;
+        final int width;
+        final int height;
+        final int duration;
 
-        MediaRef(int fileId, String kind, String name, String mime, FileState initial) {
+        MediaRef(int fileId, String kind, String name, String mime, FileState initial,
+                 int thumbFileId, FileState thumbInitial, int width, int height, int duration) {
             this.fileId = fileId;
             this.kind = kind;
             this.name = name;
             this.mime = mime;
             this.initial = initial;
+            this.thumbFileId = thumbFileId;
+            this.thumbInitial = thumbInitial;
+            this.width = width;
+            this.height = height;
+            this.duration = duration;
         }
     }
 
@@ -235,9 +297,10 @@ public class TdViewModel extends ViewModel {
         final String text;
         final int date;
         final MediaRef media;
+        final long replyToId;
 
         ChatMsg(long id, long chatId, long threadId, long senderUserId, long senderChatId,
-                boolean outgoing, boolean service, String text, int date, MediaRef media) {
+                boolean outgoing, boolean service, String text, int date, MediaRef media, long replyToId) {
             this.id = id;
             this.chatId = chatId;
             this.threadId = threadId;
@@ -248,6 +311,7 @@ public class TdViewModel extends ViewModel {
             this.text = text;
             this.date = date;
             this.media = media;
+            this.replyToId = replyToId;
         }
     }
 
@@ -289,6 +353,9 @@ public class TdViewModel extends ViewModel {
     private final Map<Long, String> users = new HashMap<>();
     private final Set<Long> pendingUsers = new HashSet<>();
     private final TreeMap<Long, ChatMsg> currentMessages = new TreeMap<>();
+    private final Map<Long, ChatMsg> replyCache = new HashMap<>();
+    private final Set<Long> replyPending = new HashSet<>();
+    private final Set<Long> replyFailed = new HashSet<>();
     private long currentChatId = 0;
     private long currentThreadId = 0;
     private boolean loadingOlder = false;
@@ -302,6 +369,7 @@ public class TdViewModel extends ViewModel {
 
     private final Map<String, Consumer<JSONObject>> callbacks = new ConcurrentHashMap<>();
     private final AtomicLong extraCounter = new AtomicLong();
+    private ScheduledExecutorService cleaner;
 
     private int clientId = 0;
     private String dbDir;
@@ -441,7 +509,6 @@ public class TdViewModel extends ViewModel {
             }
 
             case "updateMessageSendSucceeded": {
-                // Pesan sementara diganti id resmi dari server
                 JSONObject m = obj.optJSONObject("message");
                 if (m == null) break;
                 ChatMsg msg = parseMsg(m);
@@ -501,6 +568,9 @@ public class TdViewModel extends ViewModel {
                     if (st.completed) {
                         requestedFiles.remove(id);
                         pend = pendingFiles.remove(id);
+                    } else if (!st.active) {
+                        // Unduhan berhenti atau file dihapus oleh pembersihan cache: boleh diminta lagi
+                        requestedFiles.remove(id);
                     }
                     long now = System.currentTimeMillis();
                     publish = st.completed || now - lastFilePublish > 500;
@@ -552,6 +622,7 @@ public class TdViewModel extends ViewModel {
                 authStep.postValue(AuthStep.READY);
                 loadChats("chatListMain");
                 loadChats("chatListArchive");
+                scheduleStorageCleanup();
                 break;
             case "authorizationStateClosed":
                 authStep.postValue(AuthStep.CLOSED);
@@ -559,6 +630,32 @@ public class TdViewModel extends ViewModel {
             default:
                 break;
         }
+    }
+
+    // ===== Pembersihan cache berkala =====
+
+    private synchronized void scheduleStorageCleanup() {
+        if (cleaner != null) return;
+        cleaner = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "storage-cleaner");
+            t.setDaemon(true);
+            return t;
+        });
+        cleaner.scheduleAtFixedRate(this::cleanStorage, 60, CLEANUP_INTERVAL_SECONDS, TimeUnit.SECONDS);
+    }
+
+    private void cleanStorage() {
+        send(obj(
+                "@type", "optimizeStorage",
+                "size", STORAGE_LIMIT_BYTES,
+                "ttl", STORAGE_TTL_SECONDS,
+                "count", -1,
+                "immunity_delay", 0,
+                "file_types", new JSONArray(),
+                "chat_ids", new JSONArray(),
+                "exclude_chat_ids", new JSONArray(),
+                "return_deleted_file_statistics", false,
+                "chat_limit", 10).toString());
     }
 
     // ===== Login =====
@@ -577,7 +674,6 @@ public class TdViewModel extends ViewModel {
 
     // ===== Daftar chat (main & archive) =====
 
-    // Dipanggil berulang sampai TDLib mengembalikan 404 (semua chat sudah dimuat)
     private void loadChats(String listType) {
         request(obj(
                 "@type", "loadChats",
@@ -636,8 +732,7 @@ public class TdViewModel extends ViewModel {
             loadingOlder = false;
             hasMoreOlder = true;
         }
-        // Mengosongkan LiveData dari chat sebelumnya, supaya observer baru
-        // tidak menerima nilai lama (misalnya ForumInfo chat lain).
+        // Mengosongkan LiveData dari chat sebelumnya sebelum observer didaftarkan
         messageList.setValue(new ArrayList<>());
         forumInfo.setValue(null);
 
@@ -660,7 +755,6 @@ public class TdViewModel extends ViewModel {
                 boolean forum = "supergroup".equals(sg.optString("@type"))
                         && sg.optBoolean("is_forum");
                 forumInfo.postValue(new ForumInfo(chatId, forum));
-                // Grup forum tanpa topik terpilih: UI pindah ke daftar topik dulu
                 if (!(forum && threadId == 0)) {
                     requestHistory(chatId, threadId, 0);
                 }
@@ -678,21 +772,7 @@ public class TdViewModel extends ViewModel {
 
     // Memuat 50 pesan sebelum fromId. fromId 0 berarti dari pesan terbaru.
     private void requestHistory(long chatId, long threadId, long fromId) {
-        JSONObject req = threadId == 0
-                ? obj("@type", "getChatHistory",
-                        "chat_id", str(chatId),
-                        "from_message_id", str(fromId),
-                        "offset", 0,
-                        "limit", 50,
-                        "only_local", false)
-                : obj("@type", "getMessageThreadHistory",
-                        "chat_id", str(chatId),
-                        "message_id", str(threadId),
-                        "from_message_id", str(fromId),
-                        "offset", 0,
-                        "limit", 50);
-
-        request(req, resp -> {
+        request(historyRequest(chatId, threadId, fromId, 0, 50), resp -> {
             boolean stillOpen;
             synchronized (lock) {
                 loadingOlder = false;
@@ -707,16 +787,67 @@ public class TdViewModel extends ViewModel {
             int n = arr == null ? 0 : arr.length();
             synchronized (lock) {
                 if (n == 0) hasMoreOlder = false;
-                for (int i = 0; i < n; i++) {
-                    JSONObject m = arr.optJSONObject(i);
-                    if (m != null) {
-                        ChatMsg cm = parseMsg(m);
-                        currentMessages.putIfAbsent(cm.id, cm);
-                    }
-                }
+                mergeMessages(arr);
             }
             publishMessages();
         });
+    }
+
+    // Lompat ke pesan tertentu (dipakai saat quote reply diklik).
+    // Mengambil pesan di sekitar target, lalu digabung ke daftar.
+    public void jumpTo(long messageId) {
+        long chatId;
+        long threadId;
+        synchronized (lock) {
+            chatId = currentChatId;
+            threadId = currentThreadId;
+        }
+        if (chatId == 0) return;
+
+        request(historyRequest(chatId, threadId, messageId, -25, 50), resp -> {
+            boolean stillOpen;
+            synchronized (lock) { stillOpen = chatId == currentChatId && threadId == currentThreadId; }
+            if (!stillOpen) return;
+            if ("error".equals(resp.optString("@type"))) {
+                postError(resp);
+                return;
+            }
+            boolean found;
+            synchronized (lock) {
+                mergeMessages(resp.optJSONArray("messages"));
+                found = currentMessages.containsKey(messageId);
+            }
+            publishMessages();
+            if (!found) errorMessage.postValue("Pesan asal tidak ditemukan");
+        });
+    }
+
+    private static JSONObject historyRequest(long chatId, long threadId, long fromId, int offset, int limit) {
+        return threadId == 0
+                ? obj("@type", "getChatHistory",
+                        "chat_id", str(chatId),
+                        "from_message_id", str(fromId),
+                        "offset", offset,
+                        "limit", limit,
+                        "only_local", false)
+                : obj("@type", "getMessageThreadHistory",
+                        "chat_id", str(chatId),
+                        "message_id", str(threadId),
+                        "from_message_id", str(fromId),
+                        "offset", offset,
+                        "limit", limit);
+    }
+
+    // Harus dipanggil saat memegang lock
+    private void mergeMessages(JSONArray arr) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject m = arr.optJSONObject(i);
+            if (m != null) {
+                ChatMsg cm = parseMsg(m);
+                currentMessages.putIfAbsent(cm.id, cm);
+            }
+        }
     }
 
     // Dipanggil UI saat user scroll ke atas
@@ -757,39 +888,77 @@ public class TdViewModel extends ViewModel {
     private void publishMessages() {
         List<MessageItem> out = new ArrayList<>();
         Set<Long> unknownUsers = new HashSet<>();
+        Set<Long> missingReplies = new HashSet<>();
         List<Integer> autoDownload = new ArrayList<>();
+        long chatIdForReply;
+
         synchronized (lock) {
+            chatIdForReply = currentChatId;
             for (ChatMsg m : currentMessages.values()) {
                 String name = "";
                 if (!m.outgoing && !m.service) {
-                    if (m.senderUserId != 0) {
-                        String known = users.get(m.senderUserId);
-                        if (known == null) {
-                            unknownUsers.add(m.senderUserId);
-                        } else {
-                            name = known;
-                        }
-                    } else if (m.senderChatId != 0) {
-                        ChatState s = chats.get(m.senderChatId);
-                        if (s != null) name = s.title;
-                    }
+                    name = nameOfMsg(m, unknownUsers);
                 }
 
                 MediaView mv = null;
                 if (m.media != null) {
-                    FileState st = fileStates.get(m.media.fileId);
-                    if (st == null) st = m.media.initial;
-                    mv = buildMediaView(m.media, st, requestedFiles.contains(m.media.fileId));
-                    // Foto dan stiker gambar diunduh otomatis supaya bisa dilihat inline
-                    if (mv.image && !mv.completed) autoDownload.add(m.media.fileId);
+                    MediaRef r = m.media;
+                    FileState st = fileStates.containsKey(r.fileId)
+                            ? fileStates.get(r.fileId) : r.initial;
+                    FileState tst = r.thumbFileId == 0 ? null
+                            : (fileStates.containsKey(r.thumbFileId)
+                                ? fileStates.get(r.thumbFileId) : r.thumbInitial);
+                    mv = buildMediaView(r, st, requestedFiles.contains(r.fileId), tst);
+                    // Thumbnail diunduh otomatis. File penuh hanya saat dibuka.
+                    if (mv.visual && r.thumbFileId != 0 && (tst == null || !tst.completed)) {
+                        autoDownload.add(r.thumbFileId);
+                    }
                 }
 
-                out.add(new MessageItem(m.id, m.outgoing, name, m.text, m.service, m.date, mv));
+                ReplyView rv = null;
+                if (m.replyToId != 0) {
+                    ChatMsg target = currentMessages.get(m.replyToId);
+                    if (target == null) target = replyCache.get(m.replyToId);
+                    if (target != null) {
+                        String tname = target.outgoing ? "Saya" : nameOfMsg(target, unknownUsers);
+                        rv = new ReplyView(m.replyToId, tname, previewOf(target.text));
+                    } else if (replyFailed.contains(m.replyToId)) {
+                        rv = new ReplyView(m.replyToId, "", "Pesan asal tidak tersedia");
+                    } else {
+                        missingReplies.add(m.replyToId);
+                        rv = new ReplyView(m.replyToId, "", "Memuat pesan...");
+                    }
+                }
+
+                out.add(new MessageItem(m.id, m.outgoing, name, m.text, m.service, m.date, mv, rv));
             }
         }
         messageList.postValue(out);
         for (long uid : unknownUsers) fetchUser(uid);
+        for (long rid : missingReplies) fetchReply(chatIdForReply, rid);
         for (int fid : autoDownload) ensureDownload(fid);
+    }
+
+    // Harus dipanggil saat memegang lock. Mengembalikan "" jika nama belum diketahui.
+    private String nameOfMsg(ChatMsg m, Set<Long> unknownUsers) {
+        if (m.senderUserId != 0) {
+            String known = users.get(m.senderUserId);
+            if (known == null) {
+                unknownUsers.add(m.senderUserId);
+                return "";
+            }
+            return known;
+        }
+        if (m.senderChatId != 0) {
+            ChatState s = chats.get(m.senderChatId);
+            return s == null ? "" : s.title;
+        }
+        return "";
+    }
+
+    private static String previewOf(String text) {
+        String flat = text.replace('\n', ' ').trim();
+        return flat.length() > 140 ? flat.substring(0, 140) + "..." : flat;
     }
 
     private void fetchUser(long userId) {
@@ -802,14 +971,32 @@ public class TdViewModel extends ViewModel {
                 pendingUsers.remove(userId);
                 if (ok) users.put(userId, nameOf(resp));
             }
-            // Hanya publish saat berhasil, supaya tidak terjadi loop saat getUser gagal
             if (ok) publishMessages();
+        });
+    }
+
+    // Ambil pesan asal untuk quote reply yang belum ada di daftar
+    private void fetchReply(long chatId, long messageId) {
+        synchronized (lock) {
+            if (!replyPending.add(messageId)) return;
+        }
+        request(obj("@type", "getMessage", "chat_id", str(chatId), "message_id", str(messageId)), resp -> {
+            boolean ok = "message".equals(resp.optString("@type"));
+            synchronized (lock) {
+                replyPending.remove(messageId);
+                if (ok) {
+                    replyCache.put(messageId, parseMsg(resp));
+                } else {
+                    replyFailed.add(messageId);
+                }
+            }
+            publishMessages();
         });
     }
 
     // ===== Media: unduh, buka, simpan =====
 
-    // Ketuk: unduh lalu buka. Tekan lama: unduh lalu simpan ke Downloads.
+    // Ketuk: unduh lalu buka/putar. Tekan lama: unduh lalu simpan ke Downloads.
     public void requestFile(MediaView mv, boolean save) {
         FileState st;
         synchronized (lock) { st = fileStates.get(mv.fileId); }
@@ -840,23 +1027,57 @@ public class TdViewModel extends ViewModel {
                 "synchronous", false).toString());
     }
 
-    private static MediaView buildMediaView(MediaRef r, FileState st, boolean downloading) {
+    private static MediaView buildMediaView(MediaRef r, FileState st, boolean downloading, FileState tst) {
         boolean completed = st != null && st.completed && !st.path.isEmpty();
         String path = completed ? st.path : "";
+        boolean thumbDone = tst != null && tst.completed && !tst.path.isEmpty();
+        String thumbPath = thumbDone ? tst.path : "";
         long size = st != null && st.size > 0 ? st.size : r.initial.size;
-        boolean image = r.mime.startsWith("image/");
+
+        boolean imageMime = r.mime.startsWith("image/");
+        boolean visual;
+        if (r.kind.equals("STICKER")) {
+            visual = imageMime;
+        } else if (r.kind.equals("DOCUMENT")) {
+            visual = imageMime;
+        } else {
+            visual = VISUAL_KINDS.contains(r.kind);
+        }
+        boolean playable = PLAYABLE_KINDS.contains(r.kind)
+                || (r.kind.equals("DOCUMENT") && (r.mime.startsWith("video/") || r.mime.startsWith("audio/")));
 
         String status;
-        if (completed) {
-            status = image ? "" : humanSize(size) + " · ketuk untuk buka";
-        } else if (downloading) {
-            long downloaded = st == null ? 0 : st.downloaded;
-            int percent = size > 0 ? (int) (downloaded * 100 / size) : 0;
-            status = "Mengunduh " + percent + "%";
+        if (downloading) {
+            long dl = st == null ? 0 : st.downloaded;
+            int pct = size > 0 ? (int) (dl * 100 / size) : 0;
+            status = "Mengunduh " + pct + "%";
+        } else if (visual && completed && (r.kind.equals("PHOTO") || r.kind.equals("STICKER"))) {
+            status = "";
         } else {
-            status = humanSize(size) + " · ketuk untuk unduh";
+            String info = joinParts(durationText(r.duration), humanSize(size));
+            String action = completed
+                    ? (playable ? "ketuk untuk putar" : "ketuk untuk buka")
+                    : (playable ? "ketuk untuk putar" : "ketuk untuk unduh");
+            status = joinParts(info, action);
         }
-        return new MediaView(r.fileId, r.kind, r.name, r.mime, status, path, completed, image);
+
+        return new MediaView(r.fileId, r.kind, r.name, r.mime, status, path, completed,
+                thumbPath, r.width, r.height, visual, playable);
+    }
+
+    private static String joinParts(String... parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p == null || p.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(p);
+        }
+        return sb.toString();
+    }
+
+    private static String durationText(int seconds) {
+        if (seconds <= 0) return "";
+        return String.format(Locale.US, "%d:%02d", seconds / 60, seconds % 60);
     }
 
     private static String humanSize(long bytes) {
@@ -870,10 +1091,11 @@ public class TdViewModel extends ViewModel {
         JSONObject local = f.optJSONObject("local");
         String path = local == null ? "" : local.optString("path");
         boolean completed = local != null && local.optBoolean("is_downloading_completed");
+        boolean active = local != null && local.optBoolean("is_downloading_active");
         long downloaded = local == null ? 0 : local.optLong("downloaded_size");
         long size = f.optLong("size");
         if (size == 0) size = f.optLong("expected_size");
-        return new FileState(path, completed, downloaded, size);
+        return new FileState(path, completed, active, downloaded, size);
     }
 
     // ===== Topik forum =====
@@ -925,6 +1147,11 @@ public class TdViewModel extends ViewModel {
                 senderChat = sender.optLong("chat_id");
             }
         }
+        long replyTo = 0;
+        JSONObject rt = m.optJSONObject("reply_to");
+        if (rt != null && "messageReplyToMessage".equals(rt.optString("@type"))) {
+            replyTo = rt.optLong("message_id");
+        }
         return new ChatMsg(
                 m.optLong("id"),
                 m.optLong("chat_id"),
@@ -935,16 +1162,17 @@ public class TdViewModel extends ViewModel {
                 isServiceType(type),
                 describe(content),
                 m.optInt("date"),
-                extractMedia(content));
+                extractMedia(content),
+                replyTo);
     }
 
     private static ChatMsg withContent(ChatMsg old, JSONObject content) {
         String type = content.optString("@type");
         return new ChatMsg(old.id, old.chatId, old.threadId, old.senderUserId, old.senderChatId,
-                old.outgoing, isServiceType(type), describe(content), old.date, extractMedia(content));
+                old.outgoing, isServiceType(type), describe(content), old.date,
+                extractMedia(content), old.replyToId);
     }
 
-    // Tipe pesan yang ditampilkan sebagai pesan sistem (di tengah)
     private static boolean isServiceType(String t) {
         return t.startsWith("messageChat")
                 || t.startsWith("messagePin")
@@ -966,55 +1194,91 @@ public class TdViewModel extends ViewModel {
                 JSONObject photo = c.optJSONObject("photo");
                 JSONArray sizes = photo == null ? null : photo.optJSONArray("sizes");
                 if (sizes == null || sizes.length() == 0) return null;
-                JSONObject largest = sizes.optJSONObject(sizes.length() - 1);
-                return fileRef(largest == null ? null : largest.optJSONObject("photo"),
-                        "PHOTO", "", "image/jpeg");
+                int last = sizes.length() - 1;
+                JSONObject largest = sizes.optJSONObject(last);
+                if (largest == null) return null;
+                // Thumbnail: ukuran pertama yang lebarnya minimal 160px, selain ukuran terbesar
+                int chosen = last;
+                for (int i = 0; i < sizes.length(); i++) {
+                    JSONObject s = sizes.optJSONObject(i);
+                    if (s != null && s.optInt("width") >= 160) {
+                        chosen = i;
+                        break;
+                    }
+                }
+                JSONObject thumbSize = sizes.optJSONObject(chosen);
+                boolean useThumb = chosen != last && thumbSize != null;
+                JSONObject thumbFile = useThumb ? thumbSize.optJSONObject("photo") : null;
+                int w = useThumb ? thumbSize.optInt("width") : largest.optInt("width");
+                int h = useThumb ? thumbSize.optInt("height") : largest.optInt("height");
+                return mediaRef(largest.optJSONObject("photo"), "PHOTO", "", "image/jpeg",
+                        thumbFile, w, h, 0);
             }
             case "messageVideo":
-                return mediaFrom(c.optJSONObject("video"), "video", "VIDEO", null);
+                return fromMedia(c.optJSONObject("video"), "video", "VIDEO", null);
             case "messageAnimation":
-                return mediaFrom(c.optJSONObject("animation"), "animation", "ANIMATION", null);
+                return fromMedia(c.optJSONObject("animation"), "animation", "ANIMATION", null);
             case "messageAudio":
-                return mediaFrom(c.optJSONObject("audio"), "audio", "AUDIO", null);
+                return fromMedia(c.optJSONObject("audio"), "audio", "AUDIO", null);
             case "messageVoiceNote":
-                return mediaFrom(c.optJSONObject("voice_note"), "voice", "VOICE", null);
+                return fromMedia(c.optJSONObject("voice_note"), "voice", "VOICE", null);
             case "messageVideoNote":
-                return mediaFrom(c.optJSONObject("video_note"), "video", "VIDEO_NOTE", "video/mp4");
+                return fromMedia(c.optJSONObject("video_note"), "video", "VIDEO_NOTE", "video/mp4");
             case "messageDocument":
-                return mediaFrom(c.optJSONObject("document"), "document", "DOCUMENT", null);
+                return fromMedia(c.optJSONObject("document"), "document", "DOCUMENT", null);
             case "messageSticker": {
                 JSONObject s = c.optJSONObject("sticker");
                 if (s == null) return null;
                 JSONObject fmt = s.optJSONObject("format");
-                String fmtType = fmt == null ? "" : fmt.optString("@type");
+                String ft = fmt == null ? "" : fmt.optString("@type");
                 String mime;
-                switch (fmtType) {
-                    case "stickerFormatWebp": mime = "image/webp"; break;
-                    case "stickerFormatWebm": mime = "video/webm"; break;
-                    default: mime = "application/x-tgsticker"; break;
+                if ("stickerFormatWebp".equals(ft)) {
+                    mime = "image/webp";
+                } else if ("stickerFormatWebm".equals(ft)) {
+                    mime = "video/webm";
+                } else {
+                    mime = "application/x-tgsticker";
                 }
-                return fileRef(s.optJSONObject("sticker"), "STICKER", "", mime);
+                JSONObject file = s.optJSONObject("sticker");
+                // Stiker kecil: file-nya sekaligus jadi thumbnail
+                return mediaRef(file, "STICKER", "", mime, file,
+                        s.optInt("width"), s.optInt("height"), 0);
             }
             default:
                 return null;
         }
     }
 
-    private static MediaRef mediaFrom(JSONObject parent, String fileKey, String kind, String mime) {
+    private static MediaRef fromMedia(JSONObject parent, String fileKey, String kind, String mime) {
         if (parent == null) return null;
-        String name = parent.optString("file_name");
+        JSONObject thumb = parent.optJSONObject("thumbnail");
+        JSONObject thumbFile = thumb == null ? null : thumb.optJSONObject("file");
+        int w = parent.optInt("width");
+        int h = parent.optInt("height");
+        if (w == 0) {
+            w = parent.optInt("length"); // video note berbentuk persegi
+            h = w;
+        }
+        if (thumbFile != null) {
+            w = thumb.optInt("width", w);
+            h = thumb.optInt("height", h);
+        }
         String m = mime != null ? mime : parent.optString("mime_type");
-        return fileRef(parent.optJSONObject(fileKey), kind, name, m);
+        return mediaRef(parent.optJSONObject(fileKey), kind, parent.optString("file_name"), m,
+                thumbFile, w, h, parent.optInt("duration"));
     }
 
-    private static MediaRef fileRef(JSONObject file, String kind, String name, String mime) {
+    private static MediaRef mediaRef(JSONObject file, String kind, String name, String mime,
+                                     JSONObject thumbFile, int w, int h, int duration) {
         if (file == null) return null;
         int id = file.optInt("id");
         String m = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
         String n = name == null || name.isEmpty()
                 ? kind.toLowerCase(Locale.ROOT) + "_" + id + "." + extFor(m)
                 : name;
-        return new MediaRef(id, kind, n, m, fileFrom(file));
+        int tId = thumbFile == null ? 0 : thumbFile.optInt("id");
+        FileState tSt = thumbFile == null ? null : fileFrom(thumbFile);
+        return new MediaRef(id, kind, n, m, fileFrom(file), tId, tSt, w, h, duration);
     }
 
     private static String extFor(String mime) {
@@ -1097,7 +1361,6 @@ public class TdViewModel extends ViewModel {
             case "messageUnsupported":
                 return "[Pesan tidak didukung di aplikasi ini]";
 
-            // ---- Pesan sistem ----
             case "messageChatChangeTitle":
                 return "Judul grup diubah menjadi \"" + c.optString("title") + "\"";
             case "messageChatChangePhoto":
@@ -1225,6 +1488,7 @@ public class TdViewModel extends ViewModel {
     @Override
     protected void onCleared() {
         running = false;
+        if (cleaner != null) cleaner.shutdownNow();
         if (clientId != 0) send("{\"@type\":\"close\"}");
         super.onCleared();
     }

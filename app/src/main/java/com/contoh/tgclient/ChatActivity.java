@@ -25,7 +25,6 @@ public class ChatActivity extends AppCompatActivity {
     public static final String EXTRA_TITLE = "title";
     public static final String EXTRA_THREAD_ID = "thread_id";
     public static final String EXTRA_THREAD_TITLE = "thread_title";
-    // Diisi TopicsActivity supaya chat tidak mengalihkan balik ke daftar topik
     public static final String EXTRA_FROM_TOPICS = "from_topics";
 
     private TdViewModel vm;
@@ -38,6 +37,7 @@ public class ChatActivity extends AppCompatActivity {
     private boolean fromTopics;
     private boolean initialScrolled = false;
     private boolean redirected = false;
+    private long jumpTarget = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -60,12 +60,13 @@ public class ChatActivity extends AppCompatActivity {
 
         messageRecycler = findViewById(R.id.messageRecycler);
         layoutManager = new LinearLayoutManager(this);
-        layoutManager.setStackFromEnd(true); // pesan terbaru di bawah
+        layoutManager.setStackFromEnd(true);
         messageRecycler.setLayoutManager(layoutManager);
-        adapter = new MessageAdapter((media, save) -> vm.requestFile(media, save));
+        adapter = new MessageAdapter(
+                (media, save) -> vm.requestFile(media, save),
+                this::onReplyClick);
         messageRecycler.setAdapter(adapter);
 
-        // Muat history lama saat user scroll ke atas
         messageRecycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
@@ -79,8 +80,6 @@ public class ChatActivity extends AppCompatActivity {
         Button sendButton = findViewById(R.id.sendButton);
         sendButton.setOnClickListener(v -> onSend());
 
-        // openChat dulu, baru observer didaftarkan. Dengan begitu observer
-        // tidak menerima nilai lama dari chat sebelumnya.
         vm.openChat(chatId, threadId);
 
         vm.getMessageList().observe(this, this::onMessages);
@@ -88,6 +87,7 @@ public class ChatActivity extends AppCompatActivity {
         vm.getFileEvent().observe(this, this::onFileEvent);
         vm.getErrorMessage().observe(this, msg -> {
             if (msg != null) {
+                jumpTarget = 0;
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
                 vm.consumeError();
             }
@@ -100,15 +100,35 @@ public class ChatActivity extends AppCompatActivity {
 
         adapter.submitList(list, () -> {
             if (list.isEmpty()) return;
+
+            // Setelah klik quote, scroll ke pesan asal begitu sudah termuat
+            if (jumpTarget != 0) {
+                int idx = MessageAdapter.indexIn(list, jumpTarget);
+                if (idx >= 0) {
+                    messageRecycler.scrollToPosition(idx);
+                    jumpTarget = 0;
+                }
+                return;
+            }
+
             if (!initialScrolled || nearBottom) {
                 messageRecycler.scrollToPosition(list.size() - 1);
                 initialScrolled = true;
             }
-            // Kalau layar belum penuh atau user masih di atas, lanjutkan memuat history
             if (layoutManager.findFirstVisibleItemPosition() <= 3) {
                 vm.loadOlder();
             }
         });
+    }
+
+    private void onReplyClick(long targetId) {
+        int pos = adapter.positionOf(targetId);
+        if (pos >= 0) {
+            messageRecycler.smoothScrollToPosition(pos);
+            return;
+        }
+        jumpTarget = targetId;
+        vm.jumpTo(targetId);
     }
 
     private void onForumInfo(TdViewModel.ForumInfo info) {
@@ -142,9 +162,16 @@ public class ChatActivity extends AppCompatActivity {
             return;
         }
 
-        if (ev.media.image) {
+        if (ev.media.mime.startsWith("image/")) {
             Intent i = new Intent(this, ImageViewerActivity.class);
             i.putExtra(ImageViewerActivity.EXTRA_PATH, ev.path);
+            startActivity(i);
+            return;
+        }
+        if (ev.media.playable) {
+            Intent i = new Intent(this, PlayerActivity.class);
+            i.putExtra(PlayerActivity.EXTRA_PATH, ev.path);
+            i.putExtra(PlayerActivity.EXTRA_TITLE, ev.media.name);
             startActivity(i);
             return;
         }
