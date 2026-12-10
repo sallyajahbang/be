@@ -3,6 +3,7 @@ package com.contoh.tgclient;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -48,6 +49,9 @@ public class TopicAdapter extends ListAdapter<TdViewModel.TopicItem, TopicAdapte
     @Override
     public void onBindViewHolder(@NonNull VH h, int position) {
         TdViewModel.TopicItem t = getItem(position);
+        // Topik tidak punya foto: lingkaran berwarna sesuai ikon topik
+        int color = t.color != 0 ? (0xFF000000 | t.color) : Avatars.colorFor(t.threadId);
+        Avatars.bind(h.avatarFrame, h.avatar, h.avatarInitial, t.name, "", color);
         h.name.setText(t.name);
         if (t.unread > 0) {
             h.unread.setVisibility(View.VISIBLE);
@@ -59,11 +63,18 @@ public class TopicAdapter extends ListAdapter<TdViewModel.TopicItem, TopicAdapte
     }
 
     static final class VH extends RecyclerView.ViewHolder {
+        final View avatarFrame;
+        final ImageView avatar;
+        final TextView avatarInitial;
         final TextView name;
         final TextView unread;
 
         VH(View v) {
             super(v);
+            avatarFrame = v.findViewById(R.id.avatarFrame);
+            avatar = v.findViewById(R.id.chatAvatar);
+            avatarInitial = v.findViewById(R.id.avatarInitial);
+            Avatars.setupFrame(avatarFrame);
             name = v.findViewById(R.id.topicName);
             unread = v.findViewById(R.id.topicUnread);
         }

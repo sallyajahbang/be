@@ -54,6 +54,8 @@ public class TdViewModel extends ViewModel {
     }
 
     public static final long GENERAL_TOPIC_ID = 1;
+    // Prioritas unduhan foto profil: rendah agar tidak menyalip unduhan media yang diminta pengguna
+    private static final int AVATAR_PRIORITY = 1;
 
     public static final int SEND_OK = 0;
     public static final int SEND_PENDING = 1;
@@ -84,14 +86,17 @@ public class TdViewModel extends ViewModel {
         public final int date;
         public final int unread;
         public final long order;
+        public final String avatarPath; // foto profil kecil, kosong jika belum ada / belum diunduh
 
-        ChatItem(long id, String title, String preview, int date, int unread, long order) {
+        ChatItem(long id, String title, String preview, int date, int unread, long order,
+                 String avatarPath) {
             this.id = id;
             this.title = title;
             this.preview = preview;
             this.date = date;
             this.unread = unread;
             this.order = order;
+            this.avatarPath = avatarPath;
         }
 
         @Override
@@ -100,7 +105,8 @@ public class TdViewModel extends ViewModel {
             if (!(o instanceof ChatItem)) return false;
             ChatItem c = (ChatItem) o;
             return id == c.id && date == c.date && unread == c.unread && order == c.order
-                    && Objects.equals(title, c.title) && Objects.equals(preview, c.preview);
+                    && Objects.equals(title, c.title) && Objects.equals(preview, c.preview)
+                    && Objects.equals(avatarPath, c.avatarPath);
         }
 
         @Override
@@ -220,11 +226,13 @@ public class TdViewModel extends ViewModel {
         public final long threadId;
         public final String name;
         public final int unread;
+        public final int color; // warna ikon topik dari TDLib (RGB), 0 jika tidak ada
 
-        TopicItem(long threadId, String name, int unread) {
+        TopicItem(long threadId, String name, int unread, int color) {
             this.threadId = threadId;
             this.name = name;
             this.unread = unread;
+            this.color = color;
         }
 
         @Override
@@ -232,7 +240,8 @@ public class TdViewModel extends ViewModel {
             if (this == o) return true;
             if (!(o instanceof TopicItem)) return false;
             TopicItem t = (TopicItem) o;
-            return threadId == t.threadId && unread == t.unread && Objects.equals(name, t.name);
+            return threadId == t.threadId && unread == t.unread && color == t.color
+                    && Objects.equals(name, t.name);
         }
 
         @Override
@@ -274,6 +283,7 @@ public class TdViewModel extends ViewModel {
         int unread;
         long mainOrder;
         long archiveOrder;
+        int avatarFileId; // id file foto profil kecil, 0 jika tidak ada
 
         ChatState(long id) { this.id = id; }
     }
@@ -565,6 +575,7 @@ public class TdViewModel extends ViewModel {
                     }
                     s.title = c.optString("title");
                     s.unread = c.optInt("unread_count");
+                    applyPhoto(s, c.optJSONObject("photo"));
                     applyLast(s, c.optJSONObject("last_message"));
                     JSONArray positions = c.optJSONArray("positions");
                     if (positions != null) {
@@ -589,6 +600,14 @@ public class TdViewModel extends ViewModel {
                 synchronized (lock) {
                     ChatState s = chats.get(obj.optLong("chat_id"));
                     if (s != null) applyLast(s, obj.optJSONObject("last_message"));
+                }
+                scheduleChats();
+                break;
+
+            case "updateChatPhoto":
+                synchronized (lock) {
+                    ChatState s = chats.get(obj.optLong("chat_id"));
+                    if (s != null) applyPhoto(s, obj.optJSONObject("photo"));
                 }
                 scheduleChats();
                 break;
@@ -712,6 +731,8 @@ public class TdViewModel extends ViewModel {
                     emitFile(new FileEvent(id, st.path, pend.media, pend.save));
                 }
                 scheduleMessages();
+                // Foto profil yang baru selesai diunduh perlu tampil di daftar chat
+                if (st.completed) scheduleChats();
                 break;
             }
 
@@ -907,7 +928,8 @@ public class TdViewModel extends ViewModel {
             for (ChatState s : chats.values()) {
                 long order = archiveMode ? s.archiveOrder : s.mainOrder;
                 if (order == 0) continue;
-                list.add(new ChatItem(s.id, s.title, s.preview, s.date, s.unread, order));
+                list.add(new ChatItem(s.id, s.title, s.preview, s.date, s.unread, order,
+                        avatarPathOf(s)));
             }
         }
         list.sort((a, b) -> Long.compare(b.order, a.order));
@@ -1370,7 +1392,59 @@ public class TdViewModel extends ViewModel {
         scheduleMessages();
     }
 
+    // Foto profil kecil dipilih dari objek chat.photo. Bentuk pasti tergantung versi TDLib:
+    // "small" (chatPhotoInfo lama) atau "sizes" (chatPhoto baru, ambil yang paling kecil).
+    private static JSONObject smallPhotoOf(JSONObject photo) {
+        if (photo == null) return null;
+        JSONObject small = photo.optJSONObject("small");
+        if (small != null) return small;
+        JSONArray sizes = photo.optJSONArray("sizes");
+        JSONObject best = null;
+        int bestWidth = Integer.MAX_VALUE;
+        if (sizes != null) {
+            for (int i = 0; i < sizes.length(); i++) {
+                JSONObject s = sizes.optJSONObject(i);
+                if (s == null) continue;
+                int w = s.optInt("width", Integer.MAX_VALUE);
+                if (best == null || w < bestWidth) {
+                    best = s;
+                    bestWidth = w;
+                }
+            }
+        }
+        return best == null ? null : best.optJSONObject("photo");
+    }
+
+    // Dipanggil di dalam lock. Menyimpan id file foto dan memulai unduhan bila belum ada.
+    private void applyPhoto(ChatState s, JSONObject photo) {
+        JSONObject small = smallPhotoOf(photo);
+        if (small == null) {
+            s.avatarFileId = 0;
+            return;
+        }
+        int id = small.optInt("id");
+        s.avatarFileId = id;
+        FileState known = fileStates.get(id);
+        if (known == null) {
+            // Foto yang sudah ada di cache tidak selalu memicu updateFile, jadi dibaca dari objek ini
+            known = fileFrom(small);
+            fileStates.put(id, known);
+        }
+        if (!known.completed) ensureDownload(id, AVATAR_PRIORITY);
+    }
+
+    // Path foto profil jika sudah lengkap, kosong jika belum. Dipanggil di dalam lock.
+    private String avatarPathOf(ChatState s) {
+        if (s.avatarFileId == 0) return "";
+        FileState st = fileStates.get(s.avatarFileId);
+        return st != null && st.completed ? st.path : "";
+    }
+
     private void ensureDownload(int fileId) {
+        ensureDownload(fileId, 16);
+    }
+
+    private void ensureDownload(int fileId, int priority) {
         synchronized (lock) {
             FileState st = fileStates.get(fileId);
             if (st != null && st.completed) return;
@@ -1379,7 +1453,7 @@ public class TdViewModel extends ViewModel {
         send(obj(
                 "@type", "downloadFile",
                 "file_id", fileId,
-                "priority", 16,
+                "priority", priority,
                 "offset", str(0),
                 "limit", str(0),
                 "synchronous", false).toString());
@@ -1487,7 +1561,9 @@ public class TdViewModel extends ViewModel {
                 if (id == 0) continue;
                 String name = info.optString("name");
                 if (name.isEmpty() && info.optBoolean("is_general")) name = "Umum";
-                acc.put(id, new TopicItem(id, name, t.optInt("unread_count")));
+                JSONObject icon = info.optJSONObject("icon");
+                int color = icon == null ? 0 : icon.optInt("color");
+                acc.put(id, new TopicItem(id, name, t.optInt("unread_count"), color));
             }
 
             // Halaman berikutnya (nama field offset berbeda antar versi TDLib)
@@ -1510,7 +1586,7 @@ public class TdViewModel extends ViewModel {
         // Topik Umum selalu ada, walaupun tidak muncul di daftar dari server
         list.add(acc.containsKey(GENERAL_TOPIC_ID)
                 ? acc.get(GENERAL_TOPIC_ID)
-                : new TopicItem(GENERAL_TOPIC_ID, "Umum", 0));
+                : new TopicItem(GENERAL_TOPIC_ID, "Umum", 0, 0));
         for (Map.Entry<Long, TopicItem> e : acc.entrySet()) {
             if (e.getKey() != GENERAL_TOPIC_ID) list.add(e.getValue());
         }
