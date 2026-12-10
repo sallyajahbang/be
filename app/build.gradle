@@ -6,10 +6,10 @@ plugins {
 
 // API ID harus angka. Nilai yang tidak valid dianggap kosong (0), lalu layar login menampilkan peringatan.
 def tgApiIdRaw = (System.getenv('TG_API_ID') ?: '').trim()
-def tgApiId = tgApiIdRaw.matches('\\\\d+') ? tgApiIdRaw : '0'
+def tgApiId = tgApiIdRaw.matches('\\d+') ? tgApiIdRaw : '0'
 // Tanda kutip dan backslash di hash di-escape supaya tidak merusak kode yang dihasilkan
 def tgApiHash = (System.getenv('TG_API_HASH') ?: '').trim()
-    .replace('\\\\', '\\\\\\\\').replace('"', '\\\\"')
+    .replace('\\', '\\\\').replace('"', '\\"')
 
 android {
     namespace 'com.contoh.tgclient'
