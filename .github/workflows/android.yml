@@ -29,7 +29,8 @@ jobs:
           # sdkmanager tidak ada di PATH pada runner ubuntu-24.04, jadi dicari lewat path-nya
           SDKM=$(ls -d "$ANDROID_SDK_ROOT"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)
           if [ -n "$SDKM" ]; then
-            yes | "$SDKM" --install "ndk;${NDK_VERSION}" > /dev/null || true
+            # Jangan diabaikan: kalau install gagal, build harus berhenti di sini
+            yes | "$SDKM" --install "ndk;${NDK_VERSION}" > /dev/null
             NDK_PATH="$ANDROID_SDK_ROOT/ndk/${NDK_VERSION}"
           else
             echo "sdkmanager tidak ditemukan, pakai NDK preinstalled"
@@ -44,7 +45,14 @@ jobs:
           echo "NDK dipakai: $NDK_PATH"
 
       - name: Init submodule TDLib (shallow)
-        run: git submodule update --init --depth 1 third_party/tdlib
+        run: |
+          test -f .gitmodules || { echo "::error::.gitmodules tidak ada. Ikuti langkah submodule di README."; exit 1; }
+          git submodule update --init --depth 1 third_party/tdlib
+          # Kode aplikasi memakai topic_id (messageTopicForum). TDLib tanpa tipe ini tidak akan cocok.
+          if ! grep -q "messageTopicForum" third_party/tdlib/td/generate/scheme/td_api.tl; then
+            echo "::error::TDLib di submodule terlalu lama (tidak punya messageTopicForum). Update submodule ke versi yang lebih baru."
+            exit 1
+          fi
 
       - name: Ambil commit TDLib untuk kunci cache
         id: tdsha
@@ -146,3 +154,4 @@ jobs:
         with:
           name: app-debug
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

@@ -17,4 +17,15 @@
     <string name="no_topics">Belum ada topik</string>
     <string name="message_hint">Tulis pesan...</string>
     <string name="send">Kirim</string>
+    <string name="resend_code">Kirim ulang kode</string>
+    <string name="enter_register">Nama depan dan nama belakang (akun baru)</string>
+    <string name="enter_email">Masukkan alamat email untuk verifikasi</string>
+    <string name="enter_email_code">Masukkan kode yang dikirim ke email</string>
+    <string name="other_device">Konfirmasi login di perangkat Telegram kamu yang lain</string>
+    <string name="api_missing">TG_API_ID belum diisi saat build. Lihat README.</string>
+    <string name="logout">Keluar</string>
+    <string name="logout_confirm">Keluar dari akun Telegram ini?</string>
+    <string name="cancel">Batal</string>
+    <string name="sending">Mengirim...</string>
+    <string name="send_failed">Gagal dikirim</string>
 </resources>

@@ -2,12 +2,17 @@
 
 ## Setup pertama kali
 
-1. Tambahkan submodule TDLib (sekali saja, lalu commit):
+1. Tambahkan submodule TDLib (sekali saja, lalu commit). File `.gitmodules`
+   harus ikut ter-commit, karena workflow mengecek file itu:
 
    ```bash
    git submodule add https://github.com/tdlib/td.git third_party/tdlib
    git commit -m "Tambah submodule TDLib"
    ```
+
+   Aplikasi memakai `topic_id` (`messageTopicForum`) untuk topik forum. Workflow akan
+   berhenti dengan pesan jelas kalau submodule TDLib tidak punya tipe ini. Kalau itu
+   terjadi, update submodule ke commit yang lebih baru.
 
 2. Di GitHub: Settings > Secrets and variables > Actions, tambahkan:
    - `TG_API_ID` (angka dari my.telegram.org)

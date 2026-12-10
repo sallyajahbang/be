@@ -2,11 +2,12 @@ plugins {
     id 'com.android.application'
 }
 
-def tgApiId = System.getenv('TG_API_ID') ?: '0'
-def tgApiHash = System.getenv('TG_API_HASH') ?: ''
-if (tgApiId.trim().isEmpty()) {
-    tgApiId = '0'
-}
+// API ID harus angka. Nilai yang tidak valid dianggap kosong (0), lalu layar login menampilkan peringatan.
+def tgApiIdRaw = (System.getenv('TG_API_ID') ?: '').trim()
+def tgApiId = tgApiIdRaw.matches('\\d+') ? tgApiIdRaw : '0'
+// Tanda kutip dan backslash di hash di-escape supaya tidak merusak kode Java yang dihasilkan
+def tgApiHash = (System.getenv('TG_API_HASH') ?: '').trim()
+    .replace('\\', '\\\\').replace('"', '\\"')
 
 android {
     namespace 'com.contoh.tgclient'
@@ -30,7 +31,8 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags '-std=c++17'
-                arguments '-DANDROID_STL=c++_shared'
+                // Dukung halaman memori 16 KB (Android 15+ di perangkat tertentu)
+                arguments '-DANDROID_STL=c++_shared', '-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON'
             }
         }
     }

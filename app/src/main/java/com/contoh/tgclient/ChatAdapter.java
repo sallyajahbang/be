@@ -35,6 +35,14 @@ public class ChatAdapter extends ListAdapter<TdViewModel.ChatItem, ChatAdapter.V
                 }
             };
 
+    // SimpleDateFormat tidak thread-safe; satu instance per thread
+    private static final ThreadLocal<SimpleDateFormat> HHMM = new ThreadLocal<SimpleDateFormat>() {
+        @Override
+        protected SimpleDateFormat initialValue() {
+            return new SimpleDateFormat("HH:mm", Locale.getDefault());
+        }
+    };
+
     private final OnChatClick listener;
 
     public ChatAdapter(OnChatClick listener) {
@@ -67,8 +75,7 @@ public class ChatAdapter extends ListAdapter<TdViewModel.ChatItem, ChatAdapter.V
     }
 
     static String formatTime(int unixSeconds) {
-        return new SimpleDateFormat("HH:mm", Locale.getDefault())
-                .format(new Date(unixSeconds * 1000L));
+        return HHMM.get().format(new Date(unixSeconds * 1000L));
     }
 
     static final class VH extends RecyclerView.ViewHolder {

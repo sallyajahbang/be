@@ -23,37 +23,59 @@ public final class FileSaver {
     // Android 7-9: masuk ke folder Downloads di penyimpanan khusus aplikasi.
     public static String save(Context ctx, String srcPath, String name, String mime) throws IOException {
         File src = new File(srcPath);
+        if (!src.isFile()) throw new IOException("berkas belum tersedia");
+        String safe = safeName(name);
         String safeMime = mime == null || mime.isEmpty() ? "application/octet-stream" : mime;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ContentValues v = new ContentValues();
-            v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+            v.put(MediaStore.Downloads.DISPLAY_NAME, safe);
             v.put(MediaStore.Downloads.MIME_TYPE, safeMime);
             v.put(MediaStore.Downloads.IS_PENDING, 1);
 
             Uri uri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
             if (uri == null) throw new IOException("gagal membuat berkas");
 
-            try (InputStream in = new FileInputStream(src);
-                 OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
-                if (out == null) throw new IOException("gagal membuka tujuan");
-                copy(in, out);
+            boolean ok = false;
+            try {
+                try (InputStream in = new FileInputStream(src);
+                     OutputStream out = ctx.getContentResolver().openOutputStream(uri)) {
+                    if (out == null) throw new IOException("gagal membuka tujuan");
+                    copy(in, out);
+                }
+                ContentValues done = new ContentValues();
+                done.put(MediaStore.Downloads.IS_PENDING, 0);
+                ctx.getContentResolver().update(uri, done, null, null);
+                ok = true;
+            } finally {
+                // Jika gagal di tengah jalan, hapus entri setengah jadi agar tidak menumpuk
+                if (!ok) ctx.getContentResolver().delete(uri, null, null);
             }
-
-            ContentValues done = new ContentValues();
-            done.put(MediaStore.Downloads.IS_PENDING, 0);
-            ctx.getContentResolver().update(uri, done, null, null);
-            return "Downloads/" + name;
+            return "Downloads/" + safe;
         }
 
         File dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir == null) throw new IOException("penyimpanan tidak tersedia");
-        File dst = new File(dir, name);
+        File dst = new File(dir, safe);
+        if (dst.exists()) dst = new File(dir, System.currentTimeMillis() + "_" + safe);
         try (InputStream in = new FileInputStream(src);
              OutputStream out = new FileOutputStream(dst)) {
             copy(in, out);
         }
         return dst.getAbsolutePath();
+    }
+
+    // Nama dari pengirim tidak dipercaya: hapus pemisah path dan karakter berbahaya
+    static String safeName(String name) {
+        String s = name == null ? "" : name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+        while (s.startsWith(".")) s = s.substring(1);
+        if (s.isEmpty()) s = "berkas";
+        if (s.length() > 120) {
+            int dot = s.lastIndexOf('.');
+            String ext = dot > 0 && s.length() - dot <= 10 ? s.substring(dot) : "";
+            s = s.substring(0, 120 - ext.length()) + ext;
+        }
+        return s;
     }
 
     private static void copy(InputStream in, OutputStream out) throws IOException {

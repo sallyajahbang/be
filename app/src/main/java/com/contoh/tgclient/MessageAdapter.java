@@ -105,8 +105,28 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
 
         bindReply(h, m);
 
-        h.text.setText(m.text);
+        if (m.text.isEmpty()) {
+            h.text.setVisibility(View.GONE);
+        } else {
+            h.text.setVisibility(View.VISIBLE);
+            h.text.setText(m.text);
+        }
         bindMedia(h, m);
+        bindMeta(h, m);
+    }
+
+    // Jam dan status kirim di pojok bawah bubble
+    private void bindMeta(VH h, TdViewModel.MessageItem m) {
+        if (m.outgoing && m.sendState == TdViewModel.SEND_FAILED) {
+            h.meta.setText(R.string.send_failed);
+            h.meta.setTextColor(Color.parseColor("#FF8A80"));
+        } else if (m.outgoing && m.sendState == TdViewModel.SEND_PENDING) {
+            h.meta.setText(R.string.sending);
+            h.meta.setTextColor(Color.parseColor("#C8D6E5"));
+        } else {
+            h.meta.setText(m.date > 0 ? ChatAdapter.formatTime(m.date) : "");
+            h.meta.setTextColor(Color.parseColor("#C8D6E5"));
+        }
     }
 
     private void bindReply(VH h, TdViewModel.MessageItem m) {
@@ -119,7 +139,12 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
         h.replyName.setText(m.reply.name.isEmpty() ? "Pesan" : m.reply.name);
         h.replyText.setText(m.reply.text);
         long target = m.reply.targetId;
-        h.reply.setOnClickListener(v -> replyListener.onReply(target));
+        if (target == 0) {
+            // Pesan asal di chat lain: tidak bisa dilompati
+            h.reply.setOnClickListener(null);
+        } else {
+            h.reply.setOnClickListener(v -> replyListener.onReply(target));
+        }
     }
 
     private void bindMedia(VH h, TdViewModel.MessageItem m) {
@@ -167,7 +192,7 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
             h.visual.setLayoutParams(lp);
         }
 
-        // Thumbnail dulu. Kalau belum ada, pakai file penuh hanya jika gambar sudah ada di perangkat.
+        // Thumbnail dulu. Kalau belum ada, pakai file penuh jika gambar sudah ada di perangkat.
         String shown = media.thumbPath;
         if (shown.isEmpty() && media.completed && media.mime.startsWith("image/")) {
             shown = media.path;
@@ -229,6 +254,7 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
         TextView cardStatus;
         TextView mediaStatus;
         TextView text;
+        TextView meta;
         TextView serviceText;
 
         VH(View v, boolean service) {
@@ -252,6 +278,7 @@ public class MessageAdapter extends ListAdapter<TdViewModel.MessageItem, Message
                 cardStatus = v.findViewById(R.id.cardStatus);
                 mediaStatus = v.findViewById(R.id.messageMedia);
                 text = v.findViewById(R.id.messageText);
+                meta = v.findViewById(R.id.messageMeta);
             }
         }
     }

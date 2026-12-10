@@ -167,5 +167,15 @@
             android:layout_marginTop="4dp"
             android:textColor="#FFFFFF"
             android:textSize="16sp" />
+
+        <!-- Jam pesan, atau status kirim untuk pesan keluar -->
+        <TextView
+            android:id="@+id/messageMeta"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="2dp"
+            android:textColor="#C8D6E5"
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

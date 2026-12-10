@@ -4,8 +4,10 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
@@ -17,6 +19,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 
 public class ChatActivity extends AppCompatActivity {
@@ -32,6 +35,7 @@ public class ChatActivity extends AppCompatActivity {
     private LinearLayoutManager layoutManager;
     private RecyclerView messageRecycler;
     private EditText inputField;
+    private TextView topicHint;
     private long chatId;
     private long threadId;
     private boolean fromTopics;
@@ -58,6 +62,7 @@ public class ChatActivity extends AppCompatActivity {
 
         vm = new ViewModelProvider((TgApp) getApplication()).get(TdViewModel.class);
 
+        topicHint = findViewById(R.id.topicHint);
         messageRecycler = findViewById(R.id.messageRecycler);
         layoutManager = new LinearLayoutManager(this);
         layoutManager.setStackFromEnd(true);
@@ -74,17 +79,24 @@ public class ChatActivity extends AppCompatActivity {
                     vm.loadOlder();
                 }
             }
+
+            @Override
+            public void onScrollStateChanged(@NonNull RecyclerView rv, int newState) {
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) markVisibleRead();
+            }
         });
 
         inputField = findViewById(R.id.inputField);
         Button sendButton = findViewById(R.id.sendButton);
         sendButton.setOnClickListener(v -> onSend());
 
-        vm.openChat(chatId, threadId);
-
         vm.getMessageList().observe(this, this::onMessages);
         vm.getForumInfo().observe(this, this::onForumInfo);
         vm.getFileEvent().observe(this, this::onFileEvent);
+        vm.getHint().observe(this, h -> {
+            topicHint.setText(h == null ? "" : h);
+            topicHint.setVisibility(h == null || h.isEmpty() ? View.GONE : View.VISIBLE);
+        });
         vm.getErrorMessage().observe(this, msg -> {
             if (msg != null) {
                 jumpTarget = 0;
@@ -92,9 +104,13 @@ public class ChatActivity extends AppCompatActivity {
                 vm.consumeError();
             }
         });
+
+        // Dibuka setelah semua observer terpasang, supaya tidak ada hasil yang terlewat
+        vm.openChat(chatId, threadId);
     }
 
     private void onMessages(List<TdViewModel.MessageItem> list) {
+        if (!list.isEmpty()) topicHint.setVisibility(View.GONE);
         boolean nearBottom = adapter.getItemCount() == 0
                 || layoutManager.findLastVisibleItemPosition() >= adapter.getItemCount() - 2;
 
@@ -118,10 +134,24 @@ public class ChatActivity extends AppCompatActivity {
             if (layoutManager.findFirstVisibleItemPosition() <= 3) {
                 vm.loadOlder();
             }
+            markVisibleRead();
         });
     }
 
+    private void markVisibleRead() {
+        int first = layoutManager.findFirstVisibleItemPosition();
+        int last = layoutManager.findLastVisibleItemPosition();
+        List<TdViewModel.MessageItem> list = adapter.getCurrentList();
+        if (first == RecyclerView.NO_POSITION || last == RecyclerView.NO_POSITION || list.isEmpty()) return;
+        List<Long> ids = new ArrayList<>();
+        for (int i = Math.max(0, first); i <= Math.min(last, list.size() - 1); i++) {
+            ids.add(list.get(i).id);
+        }
+        vm.markRead(ids);
+    }
+
     private void onReplyClick(long targetId) {
+        if (targetId == 0) return;
         int pos = adapter.positionOf(targetId);
         if (pos >= 0) {
             messageRecycler.smoothScrollToPosition(pos);
@@ -136,6 +166,7 @@ public class ChatActivity extends AppCompatActivity {
                 || !info.isForum || threadId != 0) {
             return;
         }
+        // Grup forum: tampilkan daftar topik dulu
         redirected = true;
         Intent i = new Intent(this, TopicsActivity.class);
         i.putExtra(TopicsActivity.EXTRA_CHAT_ID, chatId);
@@ -207,7 +238,7 @@ public class ChatActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        if (vm != null) vm.closeChat();
+        if (vm != null) vm.closeChat(chatId, threadId);
         super.onDestroy();
     }
 }

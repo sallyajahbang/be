@@ -8,7 +8,9 @@ import android.view.View;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.app.ActionBar;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
@@ -47,8 +49,22 @@ public class ChatListActivity extends AppCompatActivity {
                 vm.consumeError();
             }
         });
+        vm.getConnection().observe(this, t -> {
+            ActionBar bar = getSupportActionBar();
+            if (bar != null) bar.setSubtitle(t == null || t.isEmpty() ? null : t);
+        });
+        // Sesi hilang (misalnya setelah logout): kembali ke layar login
+        vm.getAuthStep().observe(this, this::onAuthStep);
 
         updateTitle();
+    }
+
+    private void onAuthStep(TdViewModel.AuthStep step) {
+        if (step == TdViewModel.AuthStep.READY || step == TdViewModel.AuthStep.INIT) return;
+        Intent i = new Intent(this, MainActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        startActivity(i);
+        finish();
     }
 
     private void updateTitle() {
@@ -72,10 +88,19 @@ public class ChatListActivity extends AppCompatActivity {
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == R.id.menu_archive) {
+        int id = item.getItemId();
+        if (id == R.id.menu_archive) {
             vm.setArchiveMode(!vm.isArchiveMode());
             updateTitle();
             invalidateOptionsMenu();
+            return true;
+        }
+        if (id == R.id.menu_logout) {
+            new AlertDialog.Builder(this)
+                    .setMessage(R.string.logout_confirm)
+                    .setPositiveButton(R.string.logout, (d, w) -> vm.logOut())
+                    .setNegativeButton(R.string.cancel, null)
+                    .show();
             return true;
         }
         return super.onOptionsItemSelected(item);

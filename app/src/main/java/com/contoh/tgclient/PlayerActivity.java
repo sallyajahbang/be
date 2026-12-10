@@ -2,10 +2,13 @@ package com.contoh.tgclient;
 
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
 
@@ -19,7 +22,10 @@ public class PlayerActivity extends AppCompatActivity {
 
     private ExoPlayer player;
     private PlayerView playerView;
+    private TextView hint;
     private String path;
+    private long position = 0;
+    private boolean playWhenReady = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -34,25 +40,39 @@ public class PlayerActivity extends AppCompatActivity {
         }
 
         playerView = findViewById(R.id.playerView);
-        TextView hint = findViewById(R.id.playerHint);
-        if (path == null) hint.setText("Berkas tidak ditemukan");
+        hint = findViewById(R.id.playerHint);
+        if (path == null || !new File(path).isFile()) {
+            hint.setText("Berkas tidak ditemukan");
+            hint.setVisibility(View.VISIBLE);
+        }
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        if (player == null && path != null) {
+        if (player == null && path != null && new File(path).isFile()) {
             player = new ExoPlayer.Builder(this).build();
             playerView.setPlayer(player);
+            player.addListener(new Player.Listener() {
+                @Override
+                public void onPlayerError(PlaybackException error) {
+                    hint.setText("Gagal memutar berkas: " + error.getMessage());
+                    hint.setVisibility(View.VISIBLE);
+                }
+            });
             player.setMediaItem(MediaItem.fromUri(Uri.fromFile(new File(path))));
+            player.seekTo(position);
             player.prepare();
-            player.setPlayWhenReady(true);
+            player.setPlayWhenReady(playWhenReady);
         }
     }
 
     @Override
     protected void onStop() {
         if (player != null) {
+            // Simpan posisi supaya tidak mulai dari awal saat kembali
+            position = player.getCurrentPosition();
+            playWhenReady = player.getPlayWhenReady();
             player.release();
             player = null;
             playerView.setPlayer(null);

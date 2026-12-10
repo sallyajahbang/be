@@ -1,5 +1,9 @@
 package com.contoh.tgclient;
 
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+
 import androidx.lifecycle.LiveData;
 import androidx.lifecycle.MutableLiveData;
 import androidx.lifecycle.ViewModel;
@@ -12,29 +16,51 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /*
- * TDLib JSON mengirim int64 sebagai string. ID dikirim lewat str(...) dan dibaca lewat optLong(...).
- * openChat, loadTopics, requestFile, dan jumpTo dipanggil dari main thread.
+ * Catatan topik forum (API TDLib baru):
+ *  - pesan membawa field "topic_id" berisi messageTopicForum { forum_topic_id }
+ *  - sendMessage memakai "topic_id" yang sama
+ *  - riwayat satu topik lewat getForumTopicHistory
+ *  - daftar topik lewat getForumTopics; setiap topik punya info.forum_topic_id
+ * Field lama "message_thread_id" tetap dibaca sebagai cadangan.
+ * Jika getForumTopicHistory gagal (TDLib lama), aplikasi memindai riwayat chat.
+ *
+ * ID int64 dikirim sebagai string; forum_topic_id (int32) dikirim sebagai angka.
+ * Semua perubahan LiveData dilakukan di main thread, dan hasil dari chat yang
+ * sudah ditutup dibuang lewat nomor generasi (openGen).
  */
 public class TdViewModel extends ViewModel {
 
-    public enum AuthStep { INIT, PHONE, CODE, PASSWORD, READY, CLOSED }
+    private static final String TAG = "TdViewModel";
+
+    public enum AuthStep {
+        INIT, PHONE, CODE, PASSWORD, REGISTER, EMAIL, EMAIL_CODE, OTHER_DEVICE, READY, CLOSED
+    }
+
+    public static final long GENERAL_TOPIC_ID = 1;
+
+    public static final int SEND_OK = 0;
+    public static final int SEND_PENDING = 1;
+    public static final int SEND_FAILED = 2;
 
     private static final Set<String> VISUAL_KINDS =
-            new HashSet<>(Arrays.asList("PHOTO", "STICKER", "VIDEO", "ANIMATION", "VIDEO_NOTE"));
+            new HashSet<>(Arrays.asList("PHOTO", "VIDEO", "ANIMATION", "VIDEO_NOTE"));
     private static final Set<String> PLAYABLE_KINDS =
             new HashSet<>(Arrays.asList("VIDEO", "ANIMATION", "VIDEO_NOTE", "AUDIO", "VOICE"));
 
@@ -42,6 +68,12 @@ public class TdViewModel extends ViewModel {
     private static final long STORAGE_LIMIT_BYTES = 1024L * 1024L * 1024L;
     private static final int STORAGE_TTL_SECONDS = 30 * 24 * 60 * 60;
     private static final long CLEANUP_INTERVAL_SECONDS = 6L * 60 * 60;
+
+    // Gambar/stiker yang lebih kecil dari ini diunduh otomatis saat terlihat
+    private static final long AUTO_DOWNLOAD_MAX = 1024L * 1024L;
+    private static final long DEBOUNCE_MS = 120;
+    private static final int TOPIC_PAGE_LIMIT = 100;
+    private static final int TOPIC_MAX_PAGES = 10;
 
     // ===== Model untuk UI (immutable) =====
 
@@ -123,7 +155,7 @@ public class TdViewModel extends ViewModel {
     }
 
     public static final class ReplyView {
-        public final long targetId;
+        public final long targetId; // 0 jika pesan asal ada di chat lain atau belum diketahui
         public final String name;
         public final String text;
 
@@ -154,9 +186,10 @@ public class TdViewModel extends ViewModel {
         public final int date;
         public final MediaView media;
         public final ReplyView reply;
+        public final int sendState; // 0 terkirim, 1 sedang dikirim, 2 gagal
 
         MessageItem(long id, boolean outgoing, String senderName, String text, boolean service,
-                    int date, MediaView media, ReplyView reply) {
+                    int date, MediaView media, ReplyView reply, int sendState) {
             this.id = id;
             this.outgoing = outgoing;
             this.senderName = senderName;
@@ -165,6 +198,7 @@ public class TdViewModel extends ViewModel {
             this.date = date;
             this.media = media;
             this.reply = reply;
+            this.sendState = sendState;
         }
 
         @Override
@@ -173,6 +207,7 @@ public class TdViewModel extends ViewModel {
             if (!(o instanceof MessageItem)) return false;
             MessageItem m = (MessageItem) o;
             return id == m.id && outgoing == m.outgoing && service == m.service
+                    && date == m.date && sendState == m.sendState
                     && Objects.equals(senderName, m.senderName) && Objects.equals(text, m.text)
                     && Objects.equals(media, m.media) && Objects.equals(reply, m.reply);
         }
@@ -298,9 +333,12 @@ public class TdViewModel extends ViewModel {
         final int date;
         final MediaRef media;
         final long replyToId;
+        final long replyChatId;
+        final int sendState;
 
         ChatMsg(long id, long chatId, long threadId, long senderUserId, long senderChatId,
-                boolean outgoing, boolean service, String text, int date, MediaRef media, long replyToId) {
+                boolean outgoing, boolean service, String text, int date, MediaRef media,
+                long replyToId, long replyChatId, int sendState) {
             this.id = id;
             this.chatId = chatId;
             this.threadId = threadId;
@@ -312,6 +350,8 @@ public class TdViewModel extends ViewModel {
             this.date = date;
             this.media = media;
             this.replyToId = replyToId;
+            this.replyChatId = replyChatId;
+            this.sendState = sendState;
         }
     }
 
@@ -325,7 +365,7 @@ public class TdViewModel extends ViewModel {
         }
     }
 
-    // ===== LiveData =====
+    // ===== LiveData (hanya diubah di main thread) =====
 
     private final MutableLiveData<AuthStep> authStep = new MutableLiveData<>(AuthStep.INIT);
     private final MutableLiveData<String> errorMessage = new MutableLiveData<>();
@@ -334,6 +374,8 @@ public class TdViewModel extends ViewModel {
     private final MutableLiveData<List<TopicItem>> topicList = new MutableLiveData<>(new ArrayList<>());
     private final MutableLiveData<ForumInfo> forumInfo = new MutableLiveData<>();
     private final MutableLiveData<FileEvent> fileEvent = new MutableLiveData<>();
+    private final MutableLiveData<String> hint = new MutableLiveData<>();
+    private final MutableLiveData<String> connection = new MutableLiveData<>("");
 
     public LiveData<AuthStep> getAuthStep() { return authStep; }
     public LiveData<String> getErrorMessage() { return errorMessage; }
@@ -342,39 +384,62 @@ public class TdViewModel extends ViewModel {
     public LiveData<List<TopicItem>> getTopicList() { return topicList; }
     public LiveData<ForumInfo> getForumInfo() { return forumInfo; }
     public LiveData<FileEvent> getFileEvent() { return fileEvent; }
+    public LiveData<String> getHint() { return hint; }
+    public LiveData<String> getConnection() { return connection; }
 
     public void consumeError() { errorMessage.setValue(null); }
     public void consumeFileEvent() { fileEvent.setValue(null); }
 
-    // ===== State bersama =====
+    // ===== Threading =====
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ScheduledExecutorService ticker = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "td-publisher");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean chatsPending = new AtomicBoolean();
+    private final AtomicBoolean messagesPending = new AtomicBoolean();
+
+    // ===== State bersama (dijaga oleh lock) =====
 
     private final Object lock = new Object();
     private final Map<Long, ChatState> chats = new HashMap<>();
     private final Map<Long, String> users = new HashMap<>();
     private final Set<Long> pendingUsers = new HashSet<>();
     private final TreeMap<Long, ChatMsg> currentMessages = new TreeMap<>();
-    private final Map<Long, ChatMsg> replyCache = new HashMap<>();
-    private final Set<Long> replyPending = new HashSet<>();
-    private final Set<Long> replyFailed = new HashSet<>();
-    private long currentChatId = 0;
-    private long currentThreadId = 0;
-    private long scanOldest = 0;  // id terlama yang sudah di-scan dari riwayat chat
-    private boolean loadingOlder = false;
-    private boolean hasMoreOlder = true;
-    private boolean archiveMode = false;
-
+    private final Map<String, ChatMsg> replyCache = new HashMap<>();
+    private final Set<String> replyPending = new HashSet<>();
+    private final Set<String> replyFailed = new HashSet<>();
+    private final Set<Long> viewedIds = new HashSet<>();
+    private final TreeSet<Long> seenThreads = new TreeSet<>();
     private final Map<Integer, FileState> fileStates = new HashMap<>();
     private final Set<Integer> requestedFiles = new HashSet<>();
     private final Map<Integer, PendingFile> pendingFiles = new HashMap<>();
-    private long lastFilePublish = 0;
+    private long currentChatId = 0;
+    private long currentThreadId = 0;
+    private long scanOldest = 0;   // id terlama yang sudah dimuat dari server
+    private long scannedCount = 0;
+    private long matchedCount = 0;
+    private boolean loadingOlder = false;
+    private boolean hasMoreOlder = true;
+    private boolean archiveMode = false;
+    private long topicsChatId = 0;
+
+    // Naik setiap chat dibuka atau ditutup. Hasil lama yang gen-nya tidak cocok dibuang.
+    private volatile long openGen = 0;
+
+    // true = pakai getForumTopicHistory dan topic_id. false = cadangan untuk TDLib lama.
+    private volatile boolean useTopicHistoryApi = true;
 
     private final Map<String, Consumer<JSONObject>> callbacks = new ConcurrentHashMap<>();
     private final AtomicLong extraCounter = new AtomicLong();
     private ScheduledExecutorService cleaner;
 
-    private int clientId = 0;
+    private volatile int clientId = 0;
     private String dbDir;
     private volatile boolean running = false;
+    private volatile boolean shuttingDown = false;
 
     public boolean isArchiveMode() {
         synchronized (lock) { return archiveMode; }
@@ -382,7 +447,7 @@ public class TdViewModel extends ViewModel {
 
     public void setArchiveMode(boolean on) {
         synchronized (lock) { archiveMode = on; }
-        publishChats();
+        scheduleChats();
     }
 
     // ===== Inisialisasi & loop penerima =====
@@ -390,20 +455,64 @@ public class TdViewModel extends ViewModel {
     public synchronized void start(String databaseDir) {
         if (clientId != 0) return;
         dbDir = databaseDir;
+        startClient();
+        if (!running) {
+            running = true;
+            Thread t = new Thread(this::receiveLoop, "tdlib-receiver");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
 
+    private synchronized void startClient() {
         TdNative.execute("{\"@type\":\"setLogVerbosityLevel\",\"new_verbosity_level\":1}");
         clientId = TdNative.nativeCreateClient();
-
         // TDLib baru mulai mengirim update setelah menerima request pertama.
         send("{\"@type\":\"getOption\",\"name\":\"version\"}");
+    }
 
-        running = true;
-        new Thread(this::receiveLoop, "tdlib-receiver").start();
+    // Dipanggil setelah TDLib menutup client (misalnya setelah logOut): bersihkan state lalu buat client baru
+    private void resetAndRestart() {
+        synchronized (lock) {
+            openGen++;
+            chats.clear();
+            users.clear();
+            pendingUsers.clear();
+            currentChatId = 0;
+            currentThreadId = 0;
+            currentMessages.clear();
+            replyCache.clear();
+            replyPending.clear();
+            replyFailed.clear();
+            viewedIds.clear();
+            fileStates.clear();
+            requestedFiles.clear();
+            pendingFiles.clear();
+            topicsChatId = 0;
+        }
+        callbacks.clear();
+        if (cleaner != null) {
+            cleaner.shutdownNow();
+            cleaner = null;
+        }
+        main.post(() -> {
+            chatList.setValue(new ArrayList<>());
+            messageList.setValue(new ArrayList<>());
+            topicList.setValue(new ArrayList<>());
+            authStep.setValue(AuthStep.INIT);
+        });
+        if (!shuttingDown) startClient();
     }
 
     private void receiveLoop() {
         while (running) {
-            String raw = TdNative.receive(10.0);
+            String raw;
+            try {
+                raw = TdNative.receive(10.0);
+            } catch (Throwable t) {
+                Log.e(TAG, "receive gagal", t);
+                break;
+            }
             if (raw == null) continue;
             try {
                 JSONObject obj = new JSONObject(raw);
@@ -417,7 +526,8 @@ public class TdViewModel extends ViewModel {
                 }
                 handleUpdate(obj);
             } catch (Exception e) {
-                errorMessage.postValue("Gagal membaca respons: " + e.getMessage());
+                Log.e(TAG, "gagal memproses update", e);
+                emitError("Gagal membaca respons: " + e.getMessage());
             }
         }
     }
@@ -428,11 +538,18 @@ public class TdViewModel extends ViewModel {
                 handleAuthState(obj.optJSONObject("authorization_state"));
                 break;
 
+            case "updateConnectionState": {
+                JSONObject st = obj.optJSONObject("state");
+                final String text = connectionText(st == null ? "" : st.optString("@type"));
+                main.post(() -> connection.setValue(text));
+                break;
+            }
+
             case "updateUser": {
                 JSONObject u = obj.optJSONObject("user");
                 if (u == null) break;
                 synchronized (lock) { users.put(u.optLong("id"), nameOf(u)); }
-                publishMessages();
+                scheduleMessages();
                 break;
             }
 
@@ -456,7 +573,7 @@ public class TdViewModel extends ViewModel {
                         }
                     }
                 }
-                publishChats();
+                scheduleChats();
                 break;
             }
 
@@ -465,7 +582,7 @@ public class TdViewModel extends ViewModel {
                     ChatState s = chats.get(obj.optLong("chat_id"));
                     if (s != null) applyPosition(s, obj.optJSONObject("position"));
                 }
-                publishChats();
+                scheduleChats();
                 break;
 
             case "updateChatLastMessage":
@@ -473,7 +590,7 @@ public class TdViewModel extends ViewModel {
                     ChatState s = chats.get(obj.optLong("chat_id"));
                     if (s != null) applyLast(s, obj.optJSONObject("last_message"));
                 }
-                publishChats();
+                scheduleChats();
                 break;
 
             case "updateChatTitle":
@@ -481,7 +598,7 @@ public class TdViewModel extends ViewModel {
                     ChatState s = chats.get(obj.optLong("chat_id"));
                     if (s != null) s.title = obj.optString("title");
                 }
-                publishChats();
+                scheduleChats();
                 break;
 
             case "updateChatReadInbox":
@@ -489,23 +606,24 @@ public class TdViewModel extends ViewModel {
                     ChatState s = chats.get(obj.optLong("chat_id"));
                     if (s != null) s.unread = obj.optInt("unread_count");
                 }
-                publishChats();
+                scheduleChats();
                 break;
 
             case "updateNewMessage": {
                 JSONObject m = obj.optJSONObject("message");
                 if (m == null) break;
                 ChatMsg msg = parseMsg(m);
-                boolean show;
+                boolean changed = false;
                 synchronized (lock) {
                     ChatState s = chats.get(msg.chatId);
                     if (s != null) applyLast(s, m);
-                    show = msg.chatId == currentChatId
-                            && matchesThread(msg.threadId);
-                    if (show) currentMessages.put(msg.id, msg);
+                    if (msg.chatId == currentChatId && matchesThread(msg.threadId)) {
+                        currentMessages.put(msg.id, msg);
+                        changed = true;
+                    }
                 }
-                publishChats();
-                if (show) publishMessages();
+                scheduleChats();
+                if (changed) scheduleMessages();
                 break;
             }
 
@@ -513,16 +631,33 @@ public class TdViewModel extends ViewModel {
                 JSONObject m = obj.optJSONObject("message");
                 if (m == null) break;
                 ChatMsg msg = parseMsg(m);
-                boolean show;
+                long oldId = obj.optLong("old_message_id");
+                boolean changed = false;
                 synchronized (lock) {
-                    show = msg.chatId == currentChatId
-                            && matchesThread(msg.threadId);
-                    if (show) {
-                        currentMessages.remove(obj.optLong("old_message_id"));
+                    if (msg.chatId == currentChatId && matchesThread(msg.threadId)) {
+                        currentMessages.remove(oldId);
                         currentMessages.put(msg.id, msg);
+                        changed = true;
                     }
                 }
-                if (show) publishMessages();
+                if (changed) scheduleMessages();
+                break;
+            }
+
+            case "updateMessageSendFailed": {
+                JSONObject m = obj.optJSONObject("message");
+                if (m == null) break;
+                ChatMsg msg = parseMsg(m);
+                long oldId = obj.optLong("old_message_id");
+                boolean changed = false;
+                synchronized (lock) {
+                    if (msg.chatId == currentChatId && matchesThread(msg.threadId)) {
+                        currentMessages.remove(oldId);
+                        currentMessages.put(msg.id, msg);
+                        changed = true;
+                    }
+                }
+                if (changed) scheduleMessages();
                 break;
             }
 
@@ -538,7 +673,7 @@ public class TdViewModel extends ViewModel {
                         changed = true;
                     }
                 }
-                if (changed) publishMessages();
+                if (changed) scheduleMessages();
                 break;
             }
 
@@ -553,7 +688,7 @@ public class TdViewModel extends ViewModel {
                         }
                     }
                 }
-                if (changed) publishMessages();
+                if (changed) scheduleMessages();
                 break;
             }
 
@@ -563,7 +698,6 @@ public class TdViewModel extends ViewModel {
                 int id = f.optInt("id");
                 FileState st = fileFrom(f);
                 PendingFile pend = null;
-                boolean publish;
                 synchronized (lock) {
                     fileStates.put(id, st);
                     if (st.completed) {
@@ -573,23 +707,30 @@ public class TdViewModel extends ViewModel {
                         // Unduhan berhenti atau file dihapus oleh pembersihan cache: boleh diminta lagi
                         requestedFiles.remove(id);
                     }
-                    long now = System.currentTimeMillis();
-                    publish = st.completed || now - lastFilePublish > 500;
-                    if (publish) lastFilePublish = now;
                 }
                 if (pend != null && !st.path.isEmpty()) {
-                    fileEvent.postValue(new FileEvent(id, st.path, pend.media, pend.save));
+                    emitFile(new FileEvent(id, st.path, pend.media, pend.save));
                 }
-                if (publish) publishMessages();
+                scheduleMessages();
                 break;
             }
 
             case "error":
-                errorMessage.postValue(obj.optString("message"));
+                emitError(obj.optString("message"));
                 break;
 
             default:
                 break;
+        }
+    }
+
+    private static String connectionText(String type) {
+        switch (type) {
+            case "connectionStateWaitingForNetwork": return "Menunggu jaringan...";
+            case "connectionStateConnectingToProxy":
+            case "connectionStateConnecting": return "Menghubungkan...";
+            case "connectionStateUpdating": return "Memperbarui...";
+            default: return "";
         }
     }
 
@@ -611,26 +752,47 @@ public class TdViewModel extends ViewModel {
                         "application_version", "1.0").toString());
                 break;
             case "authorizationStateWaitPhoneNumber":
-                authStep.postValue(AuthStep.PHONE);
+                setAuth(AuthStep.PHONE);
                 break;
             case "authorizationStateWaitCode":
-                authStep.postValue(AuthStep.CODE);
+                setAuth(AuthStep.CODE);
                 break;
             case "authorizationStateWaitPassword":
-                authStep.postValue(AuthStep.PASSWORD);
+                setAuth(AuthStep.PASSWORD);
+                break;
+            case "authorizationStateWaitRegistration":
+                setAuth(AuthStep.REGISTER);
+                break;
+            case "authorizationStateWaitEmailAddress":
+                setAuth(AuthStep.EMAIL);
+                break;
+            case "authorizationStateWaitEmailCode":
+                setAuth(AuthStep.EMAIL_CODE);
+                break;
+            case "authorizationStateWaitOtherDeviceConfirmation":
+                setAuth(AuthStep.OTHER_DEVICE);
                 break;
             case "authorizationStateReady":
-                authStep.postValue(AuthStep.READY);
+                setAuth(AuthStep.READY);
                 loadChats("chatListMain");
                 loadChats("chatListArchive");
                 scheduleStorageCleanup();
                 break;
             case "authorizationStateClosed":
-                authStep.postValue(AuthStep.CLOSED);
+                if (shuttingDown) {
+                    setAuth(AuthStep.CLOSED);
+                } else {
+                    // Logout atau TDLib menutup client: mulai client baru dari awal
+                    resetAndRestart();
+                }
                 break;
             default:
                 break;
         }
+    }
+
+    private void setAuth(AuthStep step) {
+        main.post(() -> authStep.setValue(step));
     }
 
     // ===== Pembersihan cache berkala =====
@@ -673,6 +835,27 @@ public class TdViewModel extends ViewModel {
         send(obj("@type", "checkAuthenticationPassword", "password", password).toString());
     }
 
+    public void resendCode() {
+        send(obj("@type", "resendAuthenticationCode").toString());
+    }
+
+    public void sendRegistration(String firstName, String lastName) {
+        send(obj("@type", "registerUser", "first_name", firstName, "last_name", lastName).toString());
+    }
+
+    public void sendEmail(String email) {
+        send(obj("@type", "setAuthenticationEmailAddress", "email_address", email).toString());
+    }
+
+    public void sendEmailCode(String code) {
+        send(obj("@type", "checkAuthenticationEmailCode",
+                "code", obj("@type", "emailAddressAuthenticationCode", "code", code)).toString());
+    }
+
+    public void logOut() {
+        send(obj("@type", "logOut").toString());
+    }
+
     // ===== Daftar chat (main & archive) =====
 
     private void loadChats(String listType) {
@@ -683,7 +866,7 @@ public class TdViewModel extends ViewModel {
             if ("ok".equals(resp.optString("@type"))) {
                 loadChats(listType);
             } else if (resp.optInt("code") != 404) {
-                postError(resp);
+                emitError(resp.optString("message"));
             }
         });
     }
@@ -710,7 +893,15 @@ public class TdViewModel extends ViewModel {
         s.date = msg.optInt("date");
     }
 
-    private void publishChats() {
+    // Debounce: banyak update dikumpulkan lalu dikirim sekali
+    private void scheduleChats() {
+        if (chatsPending.compareAndSet(false, true)) {
+            ticker.schedule(this::buildAndPostChats, DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+        }
+    }
+
+    private void buildAndPostChats() {
+        chatsPending.set(false);
         List<ChatItem> list = new ArrayList<>();
         synchronized (lock) {
             for (ChatState s : chats.values()) {
@@ -720,105 +911,154 @@ public class TdViewModel extends ViewModel {
             }
         }
         list.sort((a, b) -> Long.compare(b.order, a.order));
-        chatList.postValue(list);
+        main.post(() -> chatList.setValue(list));
     }
 
     // ===== Ruang chat (chat biasa atau topik forum) =====
 
     public void openChat(long chatId, long threadId) {
+        long gen;
         synchronized (lock) {
+            gen = ++openGen;
             currentChatId = chatId;
             currentThreadId = threadId;
             currentMessages.clear();
+            replyCache.clear();
+            replyPending.clear();
+            replyFailed.clear();
+            viewedIds.clear();
             loadingOlder = false;
             hasMoreOlder = true;
             scanOldest = 0;
+            scannedCount = 0;
+            matchedCount = 0;
+            seenThreads.clear();
         }
-        // Mengosongkan LiveData dari chat sebelumnya sebelum observer didaftarkan
+        // Dijalankan di main thread, sebelum hasil dari request baru bisa masuk
         messageList.setValue(new ArrayList<>());
         forumInfo.setValue(null);
+        hint.setValue(null);
 
         request(obj("@type", "getChat", "chat_id", str(chatId)), chatResp -> {
+            if (gen != openGen) return;
             if ("error".equals(chatResp.optString("@type"))) {
-                postError(chatResp);
-                requestHistory(chatId, threadId, 0, threadId != 0 ? 10 : 1);
+                emitErrorIfCurrent(gen, chatResp.optString("message"));
+                loadHistory(gen, chatId, threadId, 0, 1);
                 return;
             }
             JSONObject type = chatResp.optJSONObject("type");
             boolean isSupergroup = type != null
                     && "chatTypeSupergroup".equals(type.optString("@type"));
             if (!isSupergroup) {
-                forumInfo.postValue(new ForumInfo(chatId, false));
-                requestHistory(chatId, threadId, 0, threadId != 0 ? 10 : 1);
+                postForumInfo(gen, chatId, false);
+                loadHistory(gen, chatId, threadId, 0, threadId != 0 ? TOPIC_MAX_PAGES : 1);
                 return;
             }
             request(obj("@type", "getSupergroup",
                     "supergroup_id", str(type.optLong("supergroup_id"))), sg -> {
+                if (gen != openGen) return;
                 boolean forum = "supergroup".equals(sg.optString("@type"))
                         && sg.optBoolean("is_forum");
-                forumInfo.postValue(new ForumInfo(chatId, forum));
+                postForumInfo(gen, chatId, forum);
+                // Grup forum tanpa topik dipilih: UI menampilkan daftar topik, bukan riwayat
                 if (!(forum && threadId == 0)) {
-                    requestHistory(chatId, threadId, 0, threadId != 0 ? 10 : 1);
+                    loadHistory(gen, chatId, threadId, 0, threadId != 0 ? TOPIC_MAX_PAGES : 1);
                 }
             });
         });
     }
 
-    public void closeChat() {
+    public void closeChat(long chatId, long threadId) {
         synchronized (lock) {
+            // Hanya tutup jika chat ini yang sedang aktif. Activity lama bisa terlambat selesai.
+            if (currentChatId != chatId || currentThreadId != threadId) return;
+            openGen++;
             currentChatId = 0;
             currentThreadId = 0;
             currentMessages.clear();
         }
     }
 
-    // Memuat 50 pesan sebelum fromId (0 = dari yang terbaru).
-    // Mode topik: riwayat chat di-scan lalu difilter per topik. Kalau pesan topik
-    // masih sedikit, scan dilanjutkan otomatis sampai batas pagesLeft.
-    private void requestHistory(long chatId, long threadId, long fromId, int pagesLeft) {
-        request(historyRequest(chatId, fromId, 0, 50), resp -> {
-            boolean stillOpen;
-            synchronized (lock) {
-                loadingOlder = false;
-                stillOpen = chatId == currentChatId && threadId == currentThreadId;
-            }
-            if (!stillOpen) return;
+    private void postForumInfo(long gen, long chatId, boolean forum) {
+        main.post(() -> {
+            if (gen == openGen) forumInfo.setValue(new ForumInfo(chatId, forum));
+        });
+    }
+
+    // Memuat satu halaman riwayat. Untuk topik memakai getForumTopicHistory;
+    // jika gagal, dipindai dari riwayat chat (cadangan untuk TDLib lama).
+    private void loadHistory(long gen, long chatId, long threadId, long fromId, int pagesLeft) {
+        boolean topicApi = threadId != 0 && useTopicHistoryApi;
+        JSONObject req = topicApi
+                ? obj("@type", "getForumTopicHistory",
+                        "chat_id", str(chatId),
+                        "forum_topic_id", (int) threadId,
+                        "from_message_id", str(fromId),
+                        "offset", 0,
+                        "limit", 50)
+                : historyRequest(chatId, fromId, 0, 50);
+
+        request(req, resp -> {
+            if (gen != openGen) return;
+            synchronized (lock) { loadingOlder = false; }
+
             if ("error".equals(resp.optString("@type"))) {
-                postError(resp);
+                if (topicApi) {
+                    useTopicHistoryApi = false;
+                    loadHistory(gen, chatId, threadId, fromId, pagesLeft);
+                    return;
+                }
+                emitErrorIfCurrent(gen, resp.optString("message"));
                 return;
             }
+
             JSONArray arr = resp.optJSONArray("messages");
             int n = arr == null ? 0 : arr.length();
             boolean needMore;
             long nextFrom;
+            String hintText = null;
             synchronized (lock) {
                 if (n == 0) {
                     hasMoreOlder = false;
                 } else {
                     scanOldest = oldestIdOf(arr);
                 }
-                mergeMessages(arr);
+                scannedCount += n;
+                collectThreads(arr);
+                matchedCount += mergeMessages(arr);
                 nextFrom = scanOldest;
-                needMore = threadId != 0 && hasMoreOlder && n > 0
+                // Mode pindai: lanjut scan sampai pesan topik ketemu atau halaman habis
+                needMore = !topicApi && threadId != 0 && hasMoreOlder && n > 0
                         && currentMessages.size() < 15 && pagesLeft > 1;
+                if (!topicApi && threadId != 0 && !needMore && currentMessages.isEmpty()) {
+                    hintText = "Pesan topik ini belum terlihat. Dipindai " + scannedCount
+                            + " pesan riwayat chat, " + matchedCount + " cocok dengan topik ini (id "
+                            + threadId + "). Thread id yang ditemukan: " + seenThreads + ".";
+                }
             }
-            publishMessages();
-            if (needMore) requestHistory(chatId, threadId, nextFrom, pagesLeft - 1);
+            scheduleMessages();
+            if (hintText != null) {
+                final String h = hintText;
+                main.post(() -> { if (gen == openGen) hint.setValue(h); });
+            }
+            if (needMore) loadHistory(gen, chatId, threadId, nextFrom, pagesLeft - 1);
         });
     }
 
     // Lompat ke pesan tertentu: ambil pesan di sekitar target, lalu gabung ke daftar
     public void jumpTo(long messageId) {
+        long gen;
         long chatId;
-        synchronized (lock) { chatId = currentChatId; }
+        synchronized (lock) {
+            chatId = currentChatId;
+            gen = openGen;
+        }
         if (chatId == 0) return;
 
         request(historyRequest(chatId, messageId, -25, 50), resp -> {
-            boolean stillOpen;
-            synchronized (lock) { stillOpen = chatId == currentChatId; }
-            if (!stillOpen) return;
+            if (gen != openGen) return;
             if ("error".equals(resp.optString("@type"))) {
-                postError(resp);
+                emitErrorIfCurrent(gen, resp.optString("message"));
                 return;
             }
             boolean found;
@@ -826,8 +1066,8 @@ public class TdViewModel extends ViewModel {
                 mergeMessages(resp.optJSONArray("messages"));
                 found = currentMessages.containsKey(messageId);
             }
-            publishMessages();
-            if (!found) errorMessage.postValue("Pesan asal tidak ditemukan");
+            scheduleMessages();
+            if (!found) emitErrorIfCurrent(gen, "Pesan asal tidak ditemukan");
         });
     }
 
@@ -852,28 +1092,43 @@ public class TdViewModel extends ViewModel {
     // Dipanggil di dalam lock
     private boolean matchesThread(long msgThread) {
         if (currentThreadId == 0) return true;
-        // General topic: pesannya bisa memakai thread id 0 atau 1
-        if (currentThreadId == 1) return msgThread == 0 || msgThread == 1;
+        // Topik Umum: pesannya bisa tanpa topik (0) atau memakai id 1
+        if (currentThreadId == GENERAL_TOPIC_ID) return msgThread == 0 || msgThread == GENERAL_TOPIC_ID;
         return msgThread == currentThreadId;
     }
 
-    // Dipanggil di dalam lock
-    private void mergeMessages(JSONArray arr) {
-        if (arr == null) return;
+    // Dipanggil di dalam lock. Mengembalikan jumlah pesan baru yang masuk daftar.
+    private int mergeMessages(JSONArray arr) {
+        if (arr == null) return 0;
+        int added = 0;
         for (int i = 0; i < arr.length(); i++) {
             JSONObject m = arr.optJSONObject(i);
             if (m == null) continue;
             ChatMsg cm = parseMsg(m);
-            if (matchesThread(cm.threadId)) currentMessages.putIfAbsent(cm.id, cm);
+            if (cm.chatId == currentChatId && matchesThread(cm.threadId)
+                    && currentMessages.putIfAbsent(cm.id, cm) == null) {
+                added++;
+            }
+        }
+        return added;
+    }
+
+    // Dipanggil di dalam lock. Mengumpulkan thread id yang terlihat untuk diagnostik.
+    private void collectThreads(JSONArray arr) {
+        for (int i = 0; i < arr.length() && seenThreads.size() < 10; i++) {
+            JSONObject m = arr.optJSONObject(i);
+            if (m != null) seenThreads.add(threadIdOf(m));
         }
     }
 
     // Dipanggil UI saat user scroll ke atas
     public void loadOlder() {
+        long gen;
         long chatId;
         long threadId;
         long from;
         synchronized (lock) {
+            if (loadingOlder || !hasMoreOlder || currentChatId == 0) return;
             long firstKey = currentMessages.isEmpty() ? 0 : currentMessages.firstKey();
             if (scanOldest == 0) {
                 from = firstKey;
@@ -882,12 +1137,36 @@ public class TdViewModel extends ViewModel {
             } else {
                 from = Math.min(scanOldest, firstKey);
             }
-            if (loadingOlder || !hasMoreOlder || currentChatId == 0 || from == 0) return;
+            if (from == 0) return;
             loadingOlder = true;
+            gen = openGen;
             chatId = currentChatId;
             threadId = currentThreadId;
         }
-        requestHistory(chatId, threadId, from, 1);
+        loadHistory(gen, chatId, threadId, from, threadId != 0 ? TOPIC_MAX_PAGES : 1);
+    }
+
+    // Menandai pesan yang terlihat sebagai sudah dibaca (hanya pesan masuk, sekali per pesan)
+    public void markRead(List<Long> ids) {
+        long chatId;
+        JSONArray toSend = new JSONArray();
+        synchronized (lock) {
+            chatId = currentChatId;
+            if (chatId == 0) return;
+            for (long id : ids) {
+                ChatMsg m = currentMessages.get(id);
+                if (m != null && !m.outgoing && !m.service && viewedIds.add(id)) {
+                    toSend.put(id);
+                }
+            }
+        }
+        if (toSend.length() == 0) return;
+        sendSilently(obj(
+                "@type", "viewMessages",
+                "chat_id", str(chatId),
+                "message_ids", toSend,
+                "source", obj("@type", "messageSourceChatHistory"),
+                "force_read", true));
     }
 
     public void sendText(String text) {
@@ -900,68 +1179,92 @@ public class TdViewModel extends ViewModel {
         String trimmed = text.trim();
         if (chatId == 0 || trimmed.isEmpty()) return;
 
-        request(obj(
+        JSONObject req = obj(
                 "@type", "sendMessage",
                 "chat_id", str(chatId),
-                "message_thread_id", str(threadId),
                 "input_message_content", obj(
                         "@type", "inputMessageText",
-                        "text", obj("@type", "formattedText", "text", trimmed))),
-                this::reportIfError);
+                        "text", obj("@type", "formattedText", "text", trimmed)));
+        if (threadId != 0) {
+            if (useTopicHistoryApi) {
+                put(req, "topic_id", obj("@type", "messageTopicForum", "forum_topic_id", (int) threadId));
+            } else {
+                put(req, "message_thread_id", str(threadId));
+            }
+        }
+        request(req, this::reportIfError);
     }
 
-    private void publishMessages() {
+    private void buildAndPostMessages() {
+        messagesPending.set(false);
         List<MessageItem> out = new ArrayList<>();
         Set<Long> unknownUsers = new HashSet<>();
-        Set<Long> missingReplies = new HashSet<>();
+        List<long[]> missingReplies = new ArrayList<>();
         List<Integer> autoDownload = new ArrayList<>();
-        long chatIdForReply;
+        long gen;
 
         synchronized (lock) {
-            chatIdForReply = currentChatId;
+            gen = openGen;
+            long chatId = currentChatId;
             for (ChatMsg m : currentMessages.values()) {
-                String name = "";
-                if (!m.outgoing && !m.service) {
-                    name = nameOfMsg(m, unknownUsers);
-                }
+                String name = (!m.outgoing && !m.service) ? nameOfMsg(m, unknownUsers) : "";
 
                 MediaView mv = null;
                 if (m.media != null) {
                     MediaRef r = m.media;
-                    FileState st = fileStates.containsKey(r.fileId)
-                            ? fileStates.get(r.fileId) : r.initial;
-                    FileState tst = r.thumbFileId == 0 ? null
-                            : (fileStates.containsKey(r.thumbFileId)
-                                ? fileStates.get(r.thumbFileId) : r.thumbInitial);
+                    FileState st = fileStates.containsKey(r.fileId) ? fileStates.get(r.fileId) : r.initial;
+                    FileState tst = null;
+                    if (r.thumbFileId != 0) {
+                        tst = fileStates.containsKey(r.thumbFileId) ? fileStates.get(r.thumbFileId) : r.thumbInitial;
+                    }
                     mv = buildMediaView(r, st, requestedFiles.contains(r.fileId), tst);
-                    // Thumbnail diunduh otomatis. File penuh hanya saat dibuka.
-                    if (mv.visual && r.thumbFileId != 0 && (tst == null || !tst.completed)) {
-                        autoDownload.add(r.thumbFileId);
+                    // Thumbnail diunduh otomatis. Jika tidak ada thumbnail, file kecil ikut diunduh.
+                    if (mv.visual) {
+                        if (r.thumbFileId != 0) {
+                            if (tst == null || !tst.completed) autoDownload.add(r.thumbFileId);
+                        } else if (!mv.completed) {
+                            autoDownload.add(r.fileId);
+                        }
                     }
                 }
 
                 ReplyView rv = null;
                 if (m.replyToId != 0) {
-                    ChatMsg target = currentMessages.get(m.replyToId);
-                    if (target == null) target = replyCache.get(m.replyToId);
+                    long rc = m.replyChatId != 0 ? m.replyChatId : m.chatId;
+                    boolean sameChat = rc == chatId;
+                    long tid = sameChat ? m.replyToId : 0;
+                    String key = replyKey(rc, m.replyToId);
+                    ChatMsg target = sameChat ? currentMessages.get(m.replyToId) : null;
+                    if (target == null) target = replyCache.get(key);
                     if (target != null) {
                         String tname = target.outgoing ? "Saya" : nameOfMsg(target, unknownUsers);
-                        rv = new ReplyView(m.replyToId, tname, previewOf(target.text));
-                    } else if (replyFailed.contains(m.replyToId)) {
-                        rv = new ReplyView(m.replyToId, "", "Pesan asal tidak tersedia");
+                        rv = new ReplyView(tid, tname, previewOf(target.text));
+                    } else if (replyFailed.contains(key)) {
+                        rv = new ReplyView(tid, "", "Pesan asal tidak tersedia");
                     } else {
-                        missingReplies.add(m.replyToId);
-                        rv = new ReplyView(m.replyToId, "", "Memuat pesan...");
+                        missingReplies.add(new long[]{rc, m.replyToId});
+                        rv = new ReplyView(tid, "", "Memuat pesan...");
                     }
                 }
 
-                out.add(new MessageItem(m.id, m.outgoing, name, m.text, m.service, m.date, mv, rv));
+                out.add(new MessageItem(m.id, m.outgoing, name, m.text, m.service, m.date,
+                        mv, rv, m.sendState));
             }
         }
-        messageList.postValue(out);
+
+        final long g = gen;
+        final List<MessageItem> list = out;
+        main.post(() -> { if (g == openGen) messageList.setValue(list); });
+
         for (long uid : unknownUsers) fetchUser(uid);
-        for (long rid : missingReplies) fetchReply(chatIdForReply, rid);
+        for (long[] r : missingReplies) fetchReply(r[0], r[1]);
         for (int fid : autoDownload) ensureDownload(fid);
+    }
+
+    private void scheduleMessages() {
+        if (messagesPending.compareAndSet(false, true)) {
+            ticker.schedule(this::buildAndPostMessages, DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+        }
     }
 
     // Harus dipanggil saat memegang lock. Mengembalikan "" jika nama belum diketahui.
@@ -981,6 +1284,10 @@ public class TdViewModel extends ViewModel {
         return "";
     }
 
+    private static String replyKey(long chatId, long messageId) {
+        return chatId + ":" + messageId;
+    }
+
     private static String previewOf(String text) {
         String flat = text.replace('\n', ' ').trim();
         return flat.length() > 140 ? flat.substring(0, 140) + "..." : flat;
@@ -996,52 +1303,58 @@ public class TdViewModel extends ViewModel {
                 pendingUsers.remove(userId);
                 if (ok) users.put(userId, nameOf(resp));
             }
-            if (ok) publishMessages();
+            if (ok) scheduleMessages();
         });
     }
 
-    // Ambil pesan asal untuk quote reply yang belum ada di daftar
+    // Ambil pesan asal untuk quote reply yang belum ada di cache
     private void fetchReply(long chatId, long messageId) {
+        String key = replyKey(chatId, messageId);
         synchronized (lock) {
-            if (!replyPending.add(messageId)) return;
+            if (!replyPending.add(key)) return;
         }
         request(obj("@type", "getMessage", "chat_id", str(chatId), "message_id", str(messageId)), resp -> {
             boolean ok = "message".equals(resp.optString("@type"));
             synchronized (lock) {
-                replyPending.remove(messageId);
+                replyPending.remove(key);
                 if (ok) {
-                    replyCache.put(messageId, parseMsg(resp));
+                    replyCache.put(key, parseMsg(resp));
                 } else {
-                    replyFailed.add(messageId);
+                    replyFailed.add(key);
                 }
             }
-            publishMessages();
+            scheduleMessages();
         });
     }
 
     // ===== Media: unduh, buka, simpan =====
 
     // Ketuk: unduh lalu buka/putar. Tekan lama: unduh lalu simpan ke Downloads.
+    // Ketuk saat sedang diunduh oleh pengguna = batalkan. Unduhan otomatis tidak dibatalkan.
     public void requestFile(MediaView mv, boolean save) {
         boolean downloading;
-        synchronized (lock) { downloading = requestedFiles.contains(mv.fileId); }
-        if (downloading) {
-            // Ketuk lagi saat sedang mengunduh = batalkan
+        boolean userRequested;
+        FileState st;
+        synchronized (lock) {
+            downloading = requestedFiles.contains(mv.fileId);
+            userRequested = pendingFiles.containsKey(mv.fileId);
+            st = fileStates.get(mv.fileId);
+        }
+        if (downloading && userRequested) {
             cancelDownload(mv.fileId);
             return;
         }
-        FileState st;
-        synchronized (lock) { st = fileStates.get(mv.fileId); }
         boolean done = st != null ? st.completed : mv.completed;
         String path = st != null ? st.path : mv.path;
         if (done && !path.isEmpty()) {
-            fileEvent.postValue(new FileEvent(mv.fileId, path, mv, save));
+            emitFile(new FileEvent(mv.fileId, path, mv, save));
             return;
         }
         synchronized (lock) {
             pendingFiles.put(mv.fileId, new PendingFile(mv, save));
         }
         ensureDownload(mv.fileId);
+        scheduleMessages();
     }
 
     private void cancelDownload(int fileId) {
@@ -1049,12 +1362,12 @@ public class TdViewModel extends ViewModel {
             requestedFiles.remove(fileId);
             pendingFiles.remove(fileId);
         }
-        send(obj(
+        sendSilently(obj(
                 "@type", "cancelDownloadFile",
                 "file_id", fileId,
-                "only_if_pending", false).toString());
-        errorMessage.postValue("Unduhan dibatalkan");
-        publishMessages();
+                "only_if_pending", false));
+        emitError("Unduhan dibatalkan");
+        scheduleMessages();
     }
 
     private void ensureDownload(int fileId) {
@@ -1079,15 +1392,12 @@ public class TdViewModel extends ViewModel {
         String thumbPath = thumbDone ? tst.path : "";
         long size = st != null && st.size > 0 ? st.size : r.initial.size;
 
-        boolean imageMime = r.mime.startsWith("image/");
-        boolean visual;
-        if (r.kind.equals("STICKER")) {
-            visual = imageMime;
-        } else if (r.kind.equals("DOCUMENT")) {
-            visual = imageMime;
-        } else {
-            visual = VISUAL_KINDS.contains(r.kind);
-        }
+        // Stiker dan dokumen hanya dianggap gambar jika mime-nya gambar
+        boolean visualKind = (r.kind.equals("STICKER") || r.kind.equals("DOCUMENT"))
+                ? r.mime.startsWith("image/")
+                : VISUAL_KINDS.contains(r.kind);
+        boolean visual = visualKind
+                && (r.thumbFileId != 0 || completed || size <= AUTO_DOWNLOAD_MAX);
         boolean playable = PLAYABLE_KINDS.contains(r.kind)
                 || (r.kind.equals("DOCUMENT") && (r.mime.startsWith("video/") || r.mime.startsWith("audio/")));
 
@@ -1146,38 +1456,93 @@ public class TdViewModel extends ViewModel {
     // ===== Topik forum =====
 
     public void loadTopics(long chatId) {
+        topicsChatId = chatId;
         topicList.setValue(new ArrayList<>());
+        fetchTopicsPage(chatId, new LinkedHashMap<>(), 0, 0, 0, 0);
+    }
+
+    private void fetchTopicsPage(long chatId, Map<Long, TopicItem> acc,
+                                 int offsetDate, long offsetMsgId, long offsetTopicId, int page) {
         request(obj(
                 "@type", "getForumTopics",
                 "chat_id", str(chatId),
                 "query", "",
-                "offset_date", 0,
-                "offset_message_id", str(0),
-                "offset_message_thread_id", str(0),
-                "limit", 100), resp -> {
+                "offset_date", offsetDate,
+                "offset_message_id", str(offsetMsgId),
+                "offset_forum_topic_id", (int) offsetTopicId,
+                "limit", TOPIC_PAGE_LIMIT), resp -> {
             if ("error".equals(resp.optString("@type"))) {
-                postError(resp);
+                emitError(resp.optString("message"));
+                publishTopics(chatId, acc);
                 return;
             }
             JSONArray arr = resp.optJSONArray("topics");
-            List<TopicItem> list = new ArrayList<>();
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    JSONObject t = arr.optJSONObject(i);
-                    if (t == null) continue;
-                    JSONObject info = t.optJSONObject("info");
-                    if (info == null) continue;
-                    list.add(new TopicItem(
-                            info.optLong("message_thread_id"),
-                            info.optString("name"),
-                            t.optInt("unread_count")));
-                }
+            int count = arr == null ? 0 : arr.length();
+            for (int i = 0; i < count; i++) {
+                JSONObject t = arr.optJSONObject(i);
+                if (t == null) continue;
+                JSONObject info = t.optJSONObject("info");
+                if (info == null) continue;
+                long id = topicIdOf(info);
+                if (id == 0) continue;
+                String name = info.optString("name");
+                if (name.isEmpty() && info.optBoolean("is_general")) name = "Umum";
+                acc.put(id, new TopicItem(id, name, t.optInt("unread_count")));
             }
-            topicList.postValue(list);
+
+            // Halaman berikutnya (nama field offset berbeda antar versi TDLib)
+            long nextMsg = resp.optLong("next_offset_message_id");
+            long nextTopic = resp.has("next_offset_message_thread_id")
+                    ? resp.optLong("next_offset_message_thread_id")
+                    : resp.optLong("next_offset_forum_topic_id");
+            int nextDate = resp.optInt("next_offset_date");
+            boolean more = count > 0 && page + 1 < TOPIC_MAX_PAGES && (nextTopic != 0 || nextMsg != 0);
+            if (more) {
+                fetchTopicsPage(chatId, acc, nextDate, nextMsg, nextTopic, page + 1);
+            } else {
+                publishTopics(chatId, acc);
+            }
         });
     }
 
+    private void publishTopics(long chatId, Map<Long, TopicItem> acc) {
+        List<TopicItem> list = new ArrayList<>();
+        // Topik Umum selalu ada, walaupun tidak muncul di daftar dari server
+        list.add(acc.containsKey(GENERAL_TOPIC_ID)
+                ? acc.get(GENERAL_TOPIC_ID)
+                : new TopicItem(GENERAL_TOPIC_ID, "Umum", 0));
+        for (Map.Entry<Long, TopicItem> e : acc.entrySet()) {
+            if (e.getKey() != GENERAL_TOPIC_ID) list.add(e.getValue());
+        }
+        main.post(() -> { if (chatId == topicsChatId) topicList.setValue(list); });
+    }
+
+    private static long topicIdOf(JSONObject info) {
+        return info.has("forum_topic_id") ? info.optLong("forum_topic_id") : info.optLong("message_thread_id");
+    }
+
     // ===== Parsing pesan =====
+
+    // ID topik sebuah pesan. Mengutamakan topic_id, lalu message_thread_id untuk TDLib lama.
+    private static long threadIdOf(JSONObject m) {
+        JSONObject t = m.optJSONObject("topic_id");
+        if (t != null) {
+            String type = t.optString("@type");
+            if ("messageTopicForum".equals(type)) return t.optLong("forum_topic_id");
+            if ("messageTopicThread".equals(type)) return t.optLong("message_thread_id");
+            return 0;
+        }
+        return m.optLong("message_thread_id");
+    }
+
+    private static int sendStateOf(JSONObject m) {
+        JSONObject st = m.optJSONObject("sending_state");
+        if (st == null) return SEND_OK;
+        String t = st.optString("@type");
+        if ("messageSendingStatePending".equals(t)) return SEND_PENDING;
+        if ("messageSendingStateFailed".equals(t)) return SEND_FAILED;
+        return SEND_OK;
+    }
 
     private static ChatMsg parseMsg(JSONObject m) {
         JSONObject content = m.optJSONObject("content");
@@ -1193,14 +1558,16 @@ public class TdViewModel extends ViewModel {
             }
         }
         long replyTo = 0;
+        long replyChat = 0;
         JSONObject rt = m.optJSONObject("reply_to");
         if (rt != null && "messageReplyToMessage".equals(rt.optString("@type"))) {
             replyTo = rt.optLong("message_id");
+            replyChat = rt.optLong("chat_id");
         }
         return new ChatMsg(
                 m.optLong("id"),
                 m.optLong("chat_id"),
-                m.optLong("message_thread_id"),
+                threadIdOf(m),
                 userId,
                 senderChat,
                 m.optBoolean("is_outgoing"),
@@ -1208,14 +1575,16 @@ public class TdViewModel extends ViewModel {
                 describe(content),
                 m.optInt("date"),
                 extractMedia(content),
-                replyTo);
+                replyTo,
+                replyChat,
+                sendStateOf(m));
     }
 
     private static ChatMsg withContent(ChatMsg old, JSONObject content) {
         String type = content.optString("@type");
         return new ChatMsg(old.id, old.chatId, old.threadId, old.senderUserId, old.senderChatId,
                 old.outgoing, isServiceType(type), describe(content), old.date,
-                extractMedia(content), old.replyToId);
+                extractMedia(content), old.replyToId, old.replyChatId, old.sendState);
     }
 
     private static boolean isServiceType(String t) {
@@ -1231,7 +1600,7 @@ public class TdViewModel extends ViewModel {
                 || t.equals("messageGameScoreSet");
     }
 
-    // Ambil referensi file dari pesan media. Null jika bukan media.
+    // Ambil referensi file dari pesan media. Null jika bukan media yang bisa ditampilkan.
     private static MediaRef extractMedia(JSONObject c) {
         if (c == null) return null;
         switch (c.optString("@type")) {
@@ -1242,20 +1611,21 @@ public class TdViewModel extends ViewModel {
                 int last = sizes.length() - 1;
                 JSONObject largest = sizes.optJSONObject(last);
                 if (largest == null) return null;
-                // Thumbnail: ukuran pertama yang lebarnya minimal 160px, selain ukuran terbesar
-                int chosen = last;
-                for (int i = 0; i < sizes.length(); i++) {
+                // Thumbnail: ukuran pertama yang lebarnya minimal 160px, selain ukuran terbesar.
+                // Jika tidak ada, pakai ukuran terbesar kedua.
+                int chosen = -1;
+                for (int i = 0; i < last; i++) {
                     JSONObject s = sizes.optJSONObject(i);
                     if (s != null && s.optInt("width") >= 160) {
                         chosen = i;
                         break;
                     }
                 }
-                JSONObject thumbSize = sizes.optJSONObject(chosen);
-                boolean useThumb = chosen != last && thumbSize != null;
-                JSONObject thumbFile = useThumb ? thumbSize.optJSONObject("photo") : null;
-                int w = useThumb ? thumbSize.optInt("width") : largest.optInt("width");
-                int h = useThumb ? thumbSize.optInt("height") : largest.optInt("height");
+                if (chosen < 0 && last >= 1) chosen = last - 1;
+                JSONObject thumbSize = chosen >= 0 ? sizes.optJSONObject(chosen) : null;
+                JSONObject thumbFile = thumbSize == null ? null : thumbSize.optJSONObject("photo");
+                int w = largest.optInt("width");
+                int h = largest.optInt("height");
                 return mediaRef(largest.optJSONObject("photo"), "PHOTO", "", "image/jpeg",
                         thumbFile, w, h, 0);
             }
@@ -1275,18 +1645,10 @@ public class TdViewModel extends ViewModel {
                 JSONObject s = c.optJSONObject("sticker");
                 if (s == null) return null;
                 JSONObject fmt = s.optJSONObject("format");
-                String ft = fmt == null ? "" : fmt.optString("@type");
-                String mime;
-                if ("stickerFormatWebp".equals(ft)) {
-                    mime = "image/webp";
-                } else if ("stickerFormatWebm".equals(ft)) {
-                    mime = "video/webm";
-                } else {
-                    mime = "application/x-tgsticker";
-                }
+                // Stiker .tgs dan .webm tidak bisa ditampilkan di sini, jadi dilewati
+                if (fmt == null || !"stickerFormatWebp".equals(fmt.optString("@type"))) return null;
                 JSONObject file = s.optJSONObject("sticker");
-                // Stiker kecil: file-nya sekaligus jadi thumbnail
-                return mediaRef(file, "STICKER", "", mime, file,
+                return mediaRef(file, "STICKER", "", "image/webp", null,
                         s.optInt("width"), s.optInt("height"), 0);
             }
             default:
@@ -1367,7 +1729,10 @@ public class TdViewModel extends ViewModel {
                 return "[Video singkat]" + durationSuffix(c.optJSONObject("video_note"));
             case "messageSticker": {
                 JSONObject s = c.optJSONObject("sticker");
-                return "[Stiker] " + (s == null ? "" : s.optString("emoji"));
+                String emoji = s == null ? "" : s.optString("emoji");
+                JSONObject fmt = s == null ? null : s.optJSONObject("format");
+                boolean webp = fmt != null && "stickerFormatWebp".equals(fmt.optString("@type"));
+                return (webp ? "[Stiker] " : "[Stiker animasi] ") + emoji;
             }
             case "messageAnimatedEmoji":
                 return c.optString("emoji");
@@ -1492,36 +1857,50 @@ public class TdViewModel extends ViewModel {
         if (cb != null) {
             String extra = "q" + extraCounter.incrementAndGet();
             callbacks.put(extra, cb);
-            try {
-                req.put("@extra", extra);
-            } catch (JSONException e) {
-                errorMessage.postValue(e.getMessage());
-                return;
-            }
+            put(req, "@extra", extra);
         }
         send(req.toString());
     }
 
-    private void reportIfError(JSONObject resp) {
-        if ("error".equals(resp.optString("@type"))) postError(resp);
+    // Request yang hasilnya tidak perlu ditampilkan. Error tetap dibuang tanpa notifikasi.
+    private void sendSilently(JSONObject req) {
+        request(req, r -> { });
     }
 
-    private void postError(JSONObject resp) {
-        errorMessage.postValue(resp.optString("message"));
+    private void reportIfError(JSONObject resp) {
+        if ("error".equals(resp.optString("@type"))) emitError(resp.optString("message"));
+    }
+
+    private void emitError(String msg) {
+        if (msg == null || msg.isEmpty()) return;
+        main.post(() -> errorMessage.setValue(msg));
+    }
+
+    private void emitErrorIfCurrent(long gen, String msg) {
+        if (msg == null || msg.isEmpty()) return;
+        main.post(() -> { if (gen == openGen) errorMessage.setValue(msg); });
+    }
+
+    private void emitFile(FileEvent ev) {
+        main.post(() -> fileEvent.setValue(ev));
     }
 
     private static String str(long v) {
         return String.valueOf(v);
     }
 
-    private static JSONObject obj(Object... kv) {
-        JSONObject o = new JSONObject();
+    private static void put(JSONObject o, String k, Object v) {
         try {
-            for (int i = 0; i < kv.length; i += 2) {
-                o.put((String) kv[i], kv[i + 1]);
-            }
+            o.put(k, v);
         } catch (JSONException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    private static JSONObject obj(Object... kv) {
+        JSONObject o = new JSONObject();
+        for (int i = 0; i < kv.length; i += 2) {
+            put(o, (String) kv[i], kv[i + 1]);
         }
         return o;
     }
@@ -1532,7 +1911,9 @@ public class TdViewModel extends ViewModel {
 
     @Override
     protected void onCleared() {
+        shuttingDown = true;
         running = false;
+        ticker.shutdownNow();
         if (cleaner != null) cleaner.shutdownNow();
         if (clientId != 0) send("{\"@type\":\"close\"}");
         super.onCleared();
