@@ -147,7 +147,16 @@ jobs:
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
-        run: gradle assembleDebug --no-daemon
+        run: |
+          # Maven Central kadang membatasi IP runner GitHub (HTTP 429), jadi coba ulang dengan jeda
+          for i in 1 2 3 4 5; do
+            if gradle assembleDebug --no-daemon; then
+              exit 0
+            fi
+            echo "Build gagal (percobaan $i dari 5). Menunggu sebelum mencoba lagi..."
+            sleep $((i * 60))
+          done
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
