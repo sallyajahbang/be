@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Sertifikat untuk Downloadable Fonts (provider Google Fonts), dipakai oleh Plus Jakarta Sans.
+      Isi array ini dengan nilai resmi dari dokumentasi:
+      https://developer.android.com/develop/ui/views/text-and-emoji/downloadable-fonts
+      Selama array ini kosong, font otomatis kembali ke font sistem (aplikasi tetap berjalan).
+    -->
+    <string-array name="com_google_android_gms_fonts_certs" />
+</resources>

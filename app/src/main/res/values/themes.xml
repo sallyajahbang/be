@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.TgClient" parent="Theme.AppCompat.DayNight.DarkActionBar" />
+    <!-- Tema dasar framework. Warna dan komponen sebenarnya dari Compose (SallyTheme). -->
+    <style name="Theme.TgClient" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF0D1015</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
 </resources>
