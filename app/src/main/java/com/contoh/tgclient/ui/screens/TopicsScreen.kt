@@ -18,6 +18,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.contoh.tgclient.R
 import com.contoh.tgclient.TdViewModel
+import com.contoh.tgclient.ui.common.AppBar
 import com.contoh.tgclient.ui.common.EmptyState
 import com.contoh.tgclient.ui.common.ErrorSnackbar
 import com.contoh.tgclient.ui.common.UnreadBadge
@@ -39,23 +40,10 @@ fun TopicsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            stringResource(R.string.topics),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(SallyIcons.Back, contentDescription = stringResource(R.string.back))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            AppBar(
+                title = title,
+                subtitle = stringResource(R.string.topics),
+                onBack = onBack,
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },

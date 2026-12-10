@@ -77,4 +77,16 @@ object SallyIcons {
     val Topic: ImageVector by lazy {
         strokeIcon("Topic", "M9.5 4L7.5 20", "M16.5 4L14.5 20", "M4.5 9.5H19.5", "M3.5 15H18.5")
     }
+
+    val Pin: ImageVector by lazy {
+        strokeIcon("Pin", "M9.5 4.5H14.5L13.7 9.5L16.5 12.5H7.5L10.3 9.5Z", "M12 12.5V20")
+    }
+
+    val Mute: ImageVector by lazy {
+        strokeIcon("Mute", "M7.5 15V11A4.5 4.5 0 0 1 16.5 11V15L18 17H6Z", "M10.5 20H13.5", "M4.5 4.5L19.5 19.5")
+    }
+
+    val Lock: ImageVector by lazy {
+        strokeIcon("Lock", "M7 11H17V19H7Z", "M9 11V8A3 3 0 0 1 15 8V11")
+    }
 }

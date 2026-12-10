@@ -87,9 +87,11 @@ public class TdViewModel extends ViewModel {
         public final int unread;
         public final long order;
         public final String avatarPath; // foto profil kecil, kosong jika belum ada / belum diunduh
+        public final boolean pinned;    // disematkan di daftar yang sedang dilihat
+        public final boolean muted;     // notifikasi dibisukan
 
         ChatItem(long id, String title, String preview, int date, int unread, long order,
-                 String avatarPath) {
+                 String avatarPath, boolean pinned, boolean muted) {
             this.id = id;
             this.title = title;
             this.preview = preview;
@@ -97,6 +99,8 @@ public class TdViewModel extends ViewModel {
             this.unread = unread;
             this.order = order;
             this.avatarPath = avatarPath;
+            this.pinned = pinned;
+            this.muted = muted;
         }
 
         @Override
@@ -106,7 +110,8 @@ public class TdViewModel extends ViewModel {
             ChatItem c = (ChatItem) o;
             return id == c.id && date == c.date && unread == c.unread && order == c.order
                     && Objects.equals(title, c.title) && Objects.equals(preview, c.preview)
-                    && Objects.equals(avatarPath, c.avatarPath);
+                    && Objects.equals(avatarPath, c.avatarPath)
+                    && pinned == c.pinned && muted == c.muted;
         }
 
         @Override
@@ -284,6 +289,9 @@ public class TdViewModel extends ViewModel {
         long mainOrder;
         long archiveOrder;
         int avatarFileId; // id file foto profil kecil, 0 jika tidak ada
+        boolean pinnedMain;
+        boolean pinnedArchive;
+        boolean muted;
 
         ChatState(long id) { this.id = id; }
     }
@@ -385,6 +393,8 @@ public class TdViewModel extends ViewModel {
     private final MutableLiveData<ForumInfo> forumInfo = new MutableLiveData<>();
     private final MutableLiveData<FileEvent> fileEvent = new MutableLiveData<>();
     private final MutableLiveData<String> hint = new MutableLiveData<>();
+    // Alasan tidak bisa mengirim pesan di chat yang sedang dibuka; null jika bisa
+    private final MutableLiveData<String> sendBlock = new MutableLiveData<>();
     private final MutableLiveData<String> connection = new MutableLiveData<>("");
 
     public LiveData<AuthStep> getAuthStep() { return authStep; }
@@ -395,6 +405,7 @@ public class TdViewModel extends ViewModel {
     public LiveData<ForumInfo> getForumInfo() { return forumInfo; }
     public LiveData<FileEvent> getFileEvent() { return fileEvent; }
     public LiveData<String> getHint() { return hint; }
+    public LiveData<String> getSendBlock() { return sendBlock; }
     public LiveData<String> getConnection() { return connection; }
 
     public void consumeError() { errorMessage.setValue(null); }
@@ -575,6 +586,7 @@ public class TdViewModel extends ViewModel {
                     }
                     s.title = c.optString("title");
                     s.unread = c.optInt("unread_count");
+                    applyMute(s, c.optJSONObject("notification_settings"));
                     applyPhoto(s, c.optJSONObject("photo"));
                     applyLast(s, c.optJSONObject("last_message"));
                     JSONArray positions = c.optJSONArray("positions");
@@ -616,6 +628,14 @@ public class TdViewModel extends ViewModel {
                 synchronized (lock) {
                     ChatState s = chats.get(obj.optLong("chat_id"));
                     if (s != null) s.title = obj.optString("title");
+                }
+                scheduleChats();
+                break;
+
+            case "updateChatNotificationSettings":
+                synchronized (lock) {
+                    ChatState s = chats.get(obj.optLong("chat_id"));
+                    if (s != null) applyMute(s, obj.optJSONObject("notification_settings"));
                 }
                 scheduleChats();
                 break;
@@ -897,11 +917,18 @@ public class TdViewModel extends ViewModel {
         JSONObject list = pos.optJSONObject("list");
         String type = list == null ? "" : list.optString("@type");
         long order = pos.optLong("order");
+        boolean pinned = pos.optBoolean("is_pinned");
         if ("chatListMain".equals(type)) {
             s.mainOrder = order;
+            s.pinnedMain = pinned;
         } else if ("chatListArchive".equals(type)) {
             s.archiveOrder = order;
+            s.pinnedArchive = pinned;
         }
+    }
+
+    private void applyMute(ChatState s, JSONObject n) {
+        s.muted = n != null && n.optInt("mute_for") > 0;
     }
 
     private void applyLast(ChatState s, JSONObject msg) {
@@ -929,7 +956,7 @@ public class TdViewModel extends ViewModel {
                 long order = archiveMode ? s.archiveOrder : s.mainOrder;
                 if (order == 0) continue;
                 list.add(new ChatItem(s.id, s.title, s.preview, s.date, s.unread, order,
-                        avatarPathOf(s)));
+                        avatarPathOf(s), archiveMode ? s.pinnedArchive : s.pinnedMain, s.muted));
             }
         }
         list.sort((a, b) -> Long.compare(b.order, a.order));
@@ -960,6 +987,7 @@ public class TdViewModel extends ViewModel {
         messageList.setValue(new ArrayList<>());
         forumInfo.setValue(null);
         hint.setValue(null);
+        sendBlock.setValue(null);
 
         request(obj("@type", "getChat", "chat_id", str(chatId)), chatResp -> {
             if (gen != openGen) return;
@@ -969,11 +997,18 @@ public class TdViewModel extends ViewModel {
                 return;
             }
             JSONObject type = chatResp.optJSONObject("type");
-            boolean isSupergroup = type != null
-                    && "chatTypeSupergroup".equals(type.optString("@type"));
+            String typeName = type == null ? "" : type.optString("@type");
+            boolean isSupergroup = "chatTypeSupergroup".equals(typeName);
             if (!isSupergroup) {
                 postForumInfo(gen, chatId, false);
                 loadHistory(gen, chatId, threadId, 0, threadId != 0 ? TOPIC_MAX_PAGES : 1);
+                if ("chatTypeBasicGroup".equals(typeName)) {
+                    request(obj("@type", "getBasicGroup",
+                            "basic_group_id", str(type.optLong("basic_group_id"))),
+                            bg -> postSendBlock(gen, blockReason(chatResp, bg, false)));
+                } else {
+                    postSendBlock(gen, blockReason(chatResp, null, false));
+                }
                 return;
             }
             request(obj("@type", "getSupergroup",
@@ -982,6 +1017,7 @@ public class TdViewModel extends ViewModel {
                 boolean forum = "supergroup".equals(sg.optString("@type"))
                         && sg.optBoolean("is_forum");
                 postForumInfo(gen, chatId, forum);
+                postSendBlock(gen, blockReason(chatResp, sg, sg.optBoolean("is_channel")));
                 // Grup forum tanpa topik dipilih: UI menampilkan daftar topik, bukan riwayat
                 if (!(forum && threadId == 0)) {
                     loadHistory(gen, chatId, threadId, 0, threadId != 0 ? TOPIC_MAX_PAGES : 1);
@@ -998,6 +1034,64 @@ public class TdViewModel extends ViewModel {
             currentChatId = 0;
             currentThreadId = 0;
             currentMessages.clear();
+        }
+    }
+
+    private void postSendBlock(long gen, String reason) {
+        main.post(() -> {
+            if (gen == openGen) sendBlock.setValue(reason);
+        });
+    }
+
+    private static boolean canSendBasic(JSONObject p) {
+        if (p.has("can_send_basic_messages")) return p.optBoolean("can_send_basic_messages");
+        return p.optBoolean("can_send_messages", true);
+    }
+
+    // Alasan pengguna tidak bisa mengirim pesan di chat ini, atau null jika bisa.
+    // group = respons getBasicGroup / getSupergroup (null untuk chat pribadi).
+    private String blockReason(JSONObject chat, JSONObject group, boolean channel) {
+        JSONObject type = chat.optJSONObject("type");
+        String t = type == null ? "" : type.optString("@type");
+        if ("chatTypePrivate".equals(t) || "chatTypeSecret".equals(t)) {
+            if (chat.optJSONObject("block_list") != null || chat.optBoolean("is_blocked")) {
+                return "Kamu memblokir pengguna ini";
+            }
+            return null;
+        }
+        if (group == null || "error".equals(group.optString("@type"))) return null;
+        if ("chatTypeBasicGroup".equals(t) && !group.optBoolean("is_active", true)) {
+            return "Grup ini sudah tidak aktif";
+        }
+        JSONObject status = group.optJSONObject("status");
+        if (status == null) return null;
+        String left = channel ? "Kamu belum bergabung di channel ini" : "Kamu bukan anggota grup ini";
+        switch (status.optString("@type")) {
+            case "chatMemberStatusCreator":
+                return status.optBoolean("is_member", true) ? null : left;
+            case "chatMemberStatusAdministrator": {
+                if (!channel) return null;
+                JSONObject rights = status.optJSONObject("rights");
+                boolean canPost = rights != null
+                        ? rights.optBoolean("can_post_messages")
+                        : status.optBoolean("can_post_messages");
+                return canPost ? null : "Kamu tidak punya izin memposting di channel ini";
+            }
+            case "chatMemberStatusLeft":
+                return left;
+            case "chatMemberStatusBanned":
+                return channel ? "Kamu diblokir dari channel ini" : "Kamu diblokir dari grup ini";
+            case "chatMemberStatusRestricted": {
+                JSONObject p = status.optJSONObject("permissions");
+                if (p != null && !canSendBasic(p)) return "Kamu dibatasi untuk mengirim pesan di sini";
+                return status.optBoolean("is_member", true) ? null : left;
+            }
+            default: {
+                if (channel) return "Hanya admin yang bisa mengirim pesan di channel ini";
+                JSONObject def = chat.optJSONObject("permissions");
+                if (def != null && !canSendBasic(def)) return "Pengiriman pesan dinonaktifkan untuk anggota";
+                return null;
+            }
         }
     }
 

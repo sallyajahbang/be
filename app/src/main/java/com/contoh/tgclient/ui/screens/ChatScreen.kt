@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Arrangement
 import com.contoh.tgclient.FileSaver
 import com.contoh.tgclient.R
 import com.contoh.tgclient.TdViewModel
+import com.contoh.tgclient.ui.common.AppBar
 import com.contoh.tgclient.ui.common.ErrorSnackbar
 import com.contoh.tgclient.ui.common.openExternal
 import com.contoh.tgclient.ui.icons.SallyIcons
@@ -53,6 +54,7 @@ fun ChatScreen(vm: TdViewModel, route: Route.Chat, nav: Navigator) {
     val forumInfo by vm.forumInfo.observeAsState()
     val fileEvent by vm.fileEvent.observeAsState()
     val hint by vm.hint.observeAsState()
+    val sendBlock by vm.sendBlock.observeAsState()
 
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
@@ -171,44 +173,24 @@ fun ChatScreen(vm: TdViewModel, route: Route.Chat, nav: Navigator) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = route.title,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        val thread = route.threadTitle.orEmpty()
-                        AnimatedVisibility(visible = thread.isNotEmpty()) {
-                            Text(
-                                text = thread,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = { nav.pop() }) {
-                        Icon(SallyIcons.Back, contentDescription = stringResource(R.string.back))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
+            AppBar(
+                title = route.title,
+                subtitle = route.threadTitle,
+                onBack = { nav.pop() },
             )
         },
         bottomBar = {
-            MessageInputBar(
-                value = input,
-                onValueChange = { input = it },
-                onSend = { send() },
-                modifier = Modifier.imePadding(),
-            )
+            val blocked = sendBlock.orEmpty()
+            if (blocked.isNotEmpty()) {
+                BlockedBar(blocked)
+            } else {
+                MessageInputBar(
+                    value = input,
+                    onValueChange = { input = it },
+                    onSend = { send() },
+                    modifier = Modifier.imePadding(),
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
@@ -320,5 +302,30 @@ private fun MessageInputBar(
                 )
             }
         }
+    }
+}
+
+// Pengganti kolom ketik saat pengguna tidak bisa mengirim pesan (channel, dibatasi, keluar, diblokir, dll.)
+@Composable
+private fun BlockedBar(reason: String) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(scheme.surfaceContainer)
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Icon(SallyIcons.Lock, contentDescription = null, tint = scheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = reason,
+            style = MaterialTheme.typography.bodyMedium,
+            color = scheme.onSurfaceVariant,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.weight(1f, fill = false),
+        )
     }
 }

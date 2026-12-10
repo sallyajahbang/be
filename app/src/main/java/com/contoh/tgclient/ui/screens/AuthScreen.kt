@@ -221,36 +221,22 @@ fun AuthScreen(vm: TdViewModel) {
     }
 }
 
-// Logo animasi: kotak gradasi yang berdenyut pelan
+// Logo datar: kotak berwarna tema dengan ikon chat
 @Composable
 private fun BrandMark() {
-    val transition = rememberInfiniteTransition(label = "brand")
-    val pulse by transition.animateFloat(
-        initialValue = 1f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "pulse",
-    )
     val scheme = MaterialTheme.colorScheme
     Box(
         Modifier
-            .graphicsLayer {
-                scaleX = pulse
-                scaleY = pulse
-            }
-            .size(88.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(Brush.linearGradient(listOf(scheme.primary, scheme.secondary))),
+            .size(80.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(scheme.primaryContainer),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = SallyIcons.Chat,
             contentDescription = null,
-            tint = scheme.onPrimary,
-            modifier = Modifier.size(42.dp),
+            tint = scheme.onPrimaryContainer,
+            modifier = Modifier.size(38.dp),
         )
     }
 }

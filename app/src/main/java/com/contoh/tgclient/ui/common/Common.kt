@@ -32,6 +32,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import com.contoh.tgclient.R
+import com.contoh.tgclient.ui.icons.SallyIcons
 import androidx.compose.runtime.livedata.observeAsState
 import com.contoh.tgclient.TdViewModel
 import com.contoh.tgclient.TgApp
@@ -97,7 +101,7 @@ fun Avatar(id: Long, title: String?, path: String?, size: Dp = 52.dp, modifier: 
 }
 
 @Composable
-fun UnreadBadge(count: Int) {
+fun UnreadBadge(count: Int, muted: Boolean = false) {
     AnimatedVisibility(
         visible = count > 0,
         enter = scaleIn() + fadeIn(),
@@ -107,14 +111,14 @@ fun UnreadBadge(count: Int) {
             Modifier
                 .defaultMinSize(minWidth = 20.dp, minHeight = 20.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary)
+                .background(if (muted) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary)
                 .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = count.toString(),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onPrimary,
+                color = if (muted) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onPrimary,
             )
         }
     }
@@ -177,3 +181,53 @@ fun openExternal(context: Context, path: String, mime: String?) {
     }
 }
 
+
+// Top bar sederhana. Tingginya menyesuaikan isi, jadi judul + subjudul tidak terpotong.
+@Composable
+fun AppBar(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = modifier) {
+        Row(
+            Modifier
+                .statusBarsPadding()
+                .heightIn(min = 64.dp)
+                .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(onClick = onBack, modifier = Modifier.padding(start = 4.dp)) {
+                    Icon(SallyIcons.Back, contentDescription = stringResource(R.string.back))
+                }
+            } else {
+                Spacer(Modifier.width(16.dp))
+            }
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(vertical = 8.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!subtitle.isNullOrEmpty()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            actions()
+        }
+    }
+}

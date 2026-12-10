@@ -1,14 +1,7 @@
 package com.contoh.tgclient.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,13 +11,12 @@ import androidx.compose.runtime.livedata.observeAsState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.contoh.tgclient.R
 import com.contoh.tgclient.TdViewModel
+import com.contoh.tgclient.ui.common.AppBar
 import com.contoh.tgclient.ui.common.Avatar
 import com.contoh.tgclient.ui.common.EmptyState
 import com.contoh.tgclient.ui.common.ErrorSnackbar
@@ -32,7 +24,6 @@ import com.contoh.tgclient.ui.common.UnreadBadge
 import com.contoh.tgclient.ui.common.formatTime
 import com.contoh.tgclient.ui.icons.SallyIcons
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatListScreen(vm: TdViewModel, onOpenChat: (TdViewModel.ChatItem) -> Unit) {
     val chats: List<TdViewModel.ChatItem> by vm.chatList.observeAsState(emptyList())
@@ -44,22 +35,9 @@ fun ChatListScreen(vm: TdViewModel, onOpenChat: (TdViewModel.ChatItem) -> Unit) 
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = stringResource(if (archive) R.string.archive_title else R.string.chats),
-                            style = MaterialTheme.typography.titleLarge,
-                        )
-                        AnimatedVisibility(visible = connection.orEmpty().isNotEmpty()) {
-                            Text(
-                                text = connection.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                },
+            AppBar(
+                title = stringResource(if (archive) R.string.archive_title else R.string.chats),
+                subtitle = connection.orEmpty().ifEmpty { null },
                 actions = {
                     IconButton(onClick = {
                         archive = !archive
@@ -76,9 +54,6 @@ fun ChatListScreen(vm: TdViewModel, onOpenChat: (TdViewModel.ChatItem) -> Unit) 
                         Icon(SallyIcons.Logout, contentDescription = stringResource(R.string.logout))
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -91,10 +66,7 @@ fun ChatListScreen(vm: TdViewModel, onOpenChat: (TdViewModel.ChatItem) -> Unit) 
                 modifier = Modifier.padding(padding),
             )
         } else {
-            LazyColumn(
-                modifier = Modifier.padding(padding),
-                contentPadding = PaddingValues(vertical = 8.dp),
-            ) {
+            LazyColumn(modifier = Modifier.padding(padding)) {
                 items(chats, key = { it.id }) { chat ->
                     ChatRow(
                         chat = chat,
@@ -124,49 +96,45 @@ fun ChatListScreen(vm: TdViewModel, onOpenChat: (TdViewModel.ChatItem) -> Unit) 
     }
 }
 
+// Baris chat. Chat yang disematkan diberi latar tipis dan ikon pin, chat yang dibisukan diberi ikon bisu.
 @Composable
 private fun ChatRow(chat: TdViewModel.ChatItem, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    // Sedikit mengecil saat ditekan, dengan pegas supaya terasa responsif
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.975f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-        label = "rowPress",
-    )
-
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(MaterialTheme.shapes.large)
-            .clickable(
-                interactionSource = interaction,
-                indication = LocalIndication.current,
-                onClick = onClick,
-            )
-            .padding(12.dp),
+            .background(if (chat.pinned) scheme.surfaceContainerLow else scheme.background)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Avatar(id = chat.id, title = chat.title, path = chat.avatarPath, size = 52.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(
-                text = chat.title.orEmpty(),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(3.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = chat.title.orEmpty(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = scheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (chat.muted) {
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = SallyIcons.Mute,
+                        contentDescription = null,
+                        tint = scheme.outline,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
             Text(
                 text = chat.preview.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = scheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -176,10 +144,21 @@ private fun ChatRow(chat: TdViewModel.ChatItem, onClick: () -> Unit, modifier: M
             Text(
                 text = if (chat.date > 0) formatTime(chat.date) else "",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = scheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
-            UnreadBadge(chat.unread)
+            Box(Modifier.heightIn(min = 20.dp), contentAlignment = Alignment.CenterEnd) {
+                if (chat.unread > 0) {
+                    UnreadBadge(chat.unread, muted = chat.muted)
+                } else if (chat.pinned) {
+                    Icon(
+                        imageVector = SallyIcons.Pin,
+                        contentDescription = null,
+                        tint = scheme.outline,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
     }
 }
