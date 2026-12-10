@@ -5,6 +5,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -183,6 +184,7 @@ private fun ReplyQuote(
 }
 
 // Gambar, video, GIF, dan stiker: thumbnail dengan ukuran tetap sejak awal
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VisualMedia(media: TdViewModel.MediaView, onMedia: (TdViewModel.MediaView, Boolean) -> Unit) {
     val boxW: Dp = if (media.kind == "STICKER") 140.dp else 240.dp
@@ -244,6 +246,7 @@ private fun VisualMedia(media: TdViewModel.MediaView, onMedia: (TdViewModel.Medi
 }
 
 // Kartu dokumen, audio, dan voice note: ikon berwarna sesuai jenis berkas
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DocumentCard(media: TdViewModel.MediaView, onMedia: (TdViewModel.MediaView, Boolean) -> Unit) {
     val name = media.name.orEmpty()

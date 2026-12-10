@@ -97,8 +97,8 @@ fun PlayerScreen(path: String, title: String, onBack: () -> Unit) {
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) {
-                error = "Gagal memutar berkas: ${error.message}"
+            override fun onPlayerError(e: PlaybackException) {
+                error = "Gagal memutar berkas: ${e.message}"
             }
         }
         player.addListener(listener)
