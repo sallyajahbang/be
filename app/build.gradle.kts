@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.sally.scratchlauncher"
     compileSdk = 34
+    ndkVersion = "26.3.11579264" // matches r26d, set up in CI via nttld/setup-ndk
 
     defaultConfig {
         applicationId = "com.sally.scratchlauncher"

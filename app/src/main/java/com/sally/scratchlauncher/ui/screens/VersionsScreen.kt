@@ -1,5 +1,6 @@
 package com.sally.scratchlauncher.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -16,6 +17,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.sally.scratchlauncher.core.SelectedVersionHolder
 import com.sally.scratchlauncher.core.download.MojangVersion
 import com.sally.scratchlauncher.core.download.VersionManifestRepository
 
@@ -42,7 +44,11 @@ fun VersionsScreen(onBack: () -> Unit) {
                 items(versions) { version ->
                     ListItem(
                         headlineContent = { Text(version.id) },
-                        supportingContent = { Text(version.type) }
+                        supportingContent = { Text(version.type) },
+                        modifier = Modifier.clickable {
+                            SelectedVersionHolder.selected.value = version
+                            onBack()
+                        }
                     )
                 }
             }
