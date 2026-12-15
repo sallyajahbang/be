@@ -5,35 +5,32 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
-        android:name=".LauncherApplication"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
-        android:theme="@style/Theme.ScratchLauncher"
+        android:theme="@style/Theme.SallyJavaLauncher"
         android:supportsRtl="true"
-        android:extractNativeLibs="true">
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:theme="@style/Theme.ScratchLauncher">
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.SallyJavaLauncher">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <!-- Game runs in its own process so a crash in the JVM/native bridge
-             does not take down the launcher UI. -->
-        <activity
-            android:name=".core.GameActivity"
-            android:exported="false"
-            android:process=":game"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
-            android:theme="@style/Theme.ScratchLauncher.Game"
-            android:hardwareAccelerated="true"
-            android:launchMode="singleTask" />
+        <!--
+        GameActivity: tempat sesi Minecraft sebenarnya jalan (JVM bridge + render
+        surface). Belum diimplementasi — ini placeholder arsitektur buat tahap
+        selanjutnya, saat core engine (JRE Android + translation layer GL)
+        diintegrasikan.
+        -->
+        <!-- <activity android:name=".core.GameActivity" android:exported="false" /> -->
 
     </application>
 

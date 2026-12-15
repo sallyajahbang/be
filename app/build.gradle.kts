@@ -1,42 +1,31 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
-    namespace = "com.sally.scratchlauncher"
+    namespace = "com.sally.javalauncher"
     compileSdk = 34
-    ndkVersion = "26.3.11579264" // matches r26d, set up in CI via nttld/setup-ndk
 
     defaultConfig {
-        applicationId = "com.sally.scratchlauncher"
+        applicationId = "com.sally.javalauncher"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
-        versionName = "0.1.0-core"
+        versionName = "0.1.0"
 
-        // Launcher targets arm64 devices only for now (Minecraft Java native
-        // deps — JVM + GL translation layer — are built for arm64-v8a first).
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            // Arsitektur yang didukung. abiFilters bisa dipersempit kalau APK
+            // dipecah per-ABI di CI untuk ukuran lebih kecil.
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
 
         externalNativeBuild {
             cmake {
                 cppFlags += "-std=c++17"
-                arguments += "-DANDROID_STL=c++_shared"
             }
-        }
-    }
-
-    buildTypes {
-        release {
-            isMinifyEnabled = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
         }
     }
 
@@ -44,6 +33,13 @@ android {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
 
@@ -83,10 +79,11 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.navigation:navigation-compose:2.7.7")
 
-    // Networking for version manifests / asset & library downloads
+    // Datastore buat nyimpen setting & daftar akun/versi terpasang
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
+
+    // HTTP client, dipakai nanti buat ambil version manifest & download asset Mojang
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

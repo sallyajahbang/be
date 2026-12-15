@@ -1,1 +1,1 @@
-# Add project specific ProGuard rules here.
+# Tambahkan aturan proguard khusus di sini kalau minify diaktifkan.

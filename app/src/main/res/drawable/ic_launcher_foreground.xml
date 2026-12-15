@@ -1,17 +1,9 @@
-<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Simple blocky cube motif, centered within the 66dp safe zone -->
     <path
-        android:fillColor="#7FB2FF"
-        android:pathData="M30,30 L54,18 L78,30 L78,66 L54,78 L30,66 Z" />
-    <path
-        android:fillColor="#9AD1D4"
-        android:pathData="M30,30 L54,42 L54,78 L30,66 Z" />
-    <path
-        android:fillColor="#5C8FE0"
-        android:pathData="M78,30 L54,42 L54,78 L78,66 Z" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30 C40,30 32,37 32,47 C32,56 40,59 50,62 C58,64 62,66 62,71 C62,76 57,79 50,79 C42,79 36,76 33,71 L26,78 C31,86 41,90 50,90 C65,90 76,83 76,70 C76,60 67,56 57,53 C50,51 46,49 46,45 C46,41 50,39 55,39 C61,39 66,41 69,45 L76,38 C70,33 63,30 54,30 Z" />
 </vector>

@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ScratchMCLauncher"
+rootProject.name = "SallyJavaLauncher"
 include(":app")

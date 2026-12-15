@@ -1,7 +1,6 @@
 <resources>
-    <style name="Theme.ScratchLauncher" parent="android:Theme.Material.Light.NoActionBar" />
-    <style name="Theme.ScratchLauncher.Game" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowFullscreen">true</item>
-        <item name="android:windowNoTitle">true</item>
+    <style name="Theme.SallyJavaLauncher" parent="android:Theme.Material.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
 </resources>
