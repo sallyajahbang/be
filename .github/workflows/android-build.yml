@@ -23,6 +23,11 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # Jangan pakai default action ini (ikut coba install paket "tools"
+          # yang legacy dan sudah dihapus Google dari repository SDK, bikin
+          # sdkmanager gagal). Sebutkan paket secara eksplisit.
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
       - name: Install NDK & CMake
         run: |
