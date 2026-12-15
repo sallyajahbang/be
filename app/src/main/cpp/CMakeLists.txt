@@ -1,16 +1,19 @@
-cmake_minimum_required(VERSION 3.22)
-project(telegram_bridge)
+cmake_minimum_required(VERSION 3.22.1)
+project(scratchjvm)
 
-# libtdjson.so hasil build TDLib di workflow, disalin ke jniLibs.
-add_library(tdjson SHARED IMPORTED)
-set_target_properties(tdjson PROPERTIES
-    IMPORTED_LOCATION "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libtdjson.so")
+add_library(scratchjvm SHARED
+    jvm_bridge.cpp
+)
 
-# Header TDLib ada di root submodule (4 level di atas folder ini).
-set(TDLIB_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/tdlib")
-# Header yang dibuat saat build TDLib (tdjson_export.h) disalin ke sini oleh workflow.
-set(TDLIB_OUT_INCLUDE "${CMAKE_CURRENT_SOURCE_DIR}/../../../../third_party/tdlib-out/include")
+find_library(log-lib log)
+find_library(android-lib android)
 
-add_library(telegram_bridge SHARED telegram_bridge.cpp)
-target_include_directories(telegram_bridge PRIVATE "${TDLIB_ROOT}" "${TDLIB_OUT_INCLUDE}")
-target_link_libraries(telegram_bridge tdjson log)
+target_link_libraries(scratchjvm
+    ${log-lib}
+    ${android-lib}
+)
+
+# NOTE: this target currently only satisfies the JNI method signatures
+# declared in JvmBridge.kt with stub implementations. The real work —
+# embedding/launching a JVM and bridging its GL calls to Android — is not
+# implemented here yet. See JvmBridge.kt's doc comment for what's required.

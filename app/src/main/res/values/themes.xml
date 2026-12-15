@@ -1,9 +1,7 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Tema dasar framework. Warna dan komponen sebenarnya dari Compose (SallyTheme). -->
-    <style name="Theme.TgClient" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#FF0D1015</item>
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:navigationBarColor">@android:color/transparent</item>
+    <style name="Theme.ScratchLauncher" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="Theme.ScratchLauncher.Game" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
     </style>
 </resources>

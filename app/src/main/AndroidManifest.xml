@@ -4,41 +4,36 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Agar Downloadable Fonts (Google Fonts) bisa dimuat di Android 11+ -->
-    <queries>
-        <package android:name="com.google.android.gms" />
-        <provider android:authorities="com.google.android.gms.fonts" />
-    </queries>
-
     <application
-        android:name=".TgApp"
-        android:allowBackup="false"
+        android:name=".LauncherApplication"
+        android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
+        android:theme="@style/Theme.ScratchLauncher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.TgClient">
+        android:extractNativeLibs="true">
 
-        <!-- Satu Activity untuk seluruh UI. Navigasi diatur di Compose (ui/nav). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:theme="@style/Theme.ScratchLauncher">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
+        <!-- Game runs in its own process so a crash in the JVM/native bridge
+             does not take down the launcher UI. -->
+        <activity
+            android:name=".core.GameActivity"
             android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>
+            android:process=":game"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:theme="@style/Theme.ScratchLauncher.Game"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTask" />
 
     </application>
 

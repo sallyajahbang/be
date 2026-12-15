@@ -1,41 +1,40 @@
-# TgClient (Android, Java + C++ NDK + TDLib)
+# Scratch MC Launcher
 
-## Setup pertama kali
+A from-scratch (no fork of PojavLauncher/Zalith) Android Minecraft Java
+launcher. Kotlin + Jetpack Compose UI, C++/NDK native layer, built via
+GitHub Actions.
 
-1. Tambahkan submodule TDLib (sekali saja, lalu commit). File `.gitmodules`
-   harus ikut ter-commit, karena workflow mengecek file itu:
+## Current scope (v0.1.0-core)
 
-   ```bash
-   git submodule add https://github.com/tdlib/td.git third_party/tdlib
-   git commit -m "Tambah submodule TDLib"
-   ```
+Core only: browse Minecraft versions, prepare to install/run. See
+[`app/src/main/java/com/sally/scratchlauncher/core/README.md`](app/src/main/java/com/sally/scratchlauncher/core/README.md)
+for exactly what's implemented vs. stubbed, and the suggested build order
+for the parts that still need real native work (JVM-for-Android, OpenGL
+translation layer, LWJGL natives).
 
-   Aplikasi memakai `topic_id` (`messageTopicForum`) untuk topik forum. Workflow akan
-   berhenti dengan pesan jelas kalau submodule TDLib tidak punya tipe ini. Kalau itu
-   terjadi, update submodule ke commit yang lebih baru.
+## Build
 
-2. Di GitHub: Settings > Secrets and variables > Actions, tambahkan:
-   - `TG_API_ID` (angka dari my.telegram.org)
-   - `TG_API_HASH` (string dari my.telegram.org)
-
-3. Push ke `main` atau jalankan workflow manual lewat tab Actions.
-   Build TDLib dan OpenSSL pertama kali bisa memakan 30 sampai 90 menit.
-   Hasilnya di-cache, jadi build berikutnya jauh lebih cepat.
-
-4. APK ada di artifact `app-debug` pada run workflow.
-
-## Build lokal (opsional)
-
-Build lokal butuh `libtdjson.so` di `app/src/main/jniLibs/arm64-v8a/`,
-serta header dan OpenSSL seperti di workflow. Cara termudah adalah
-menjalankan workflow saja.
-
-Untuk mengisi kredensial saat build lokal:
-
-```bash
-export TG_API_ID=123456
-export TG_API_HASH=abcdef...
-gradle assembleDebug
+Locally (needs Android SDK + NDK r26d installed):
+```
+./gradlew assembleDebug
 ```
 
-Jangan commit api_hash ke repo.
+Or just push to `main` / open a PR — GitHub Actions builds a debug APK and
+uploads it as a workflow artifact ("scratch-mc-launcher-debug").
+
+## Project layout
+
+```
+app/src/main/java/com/sally/scratchlauncher/
+  MainActivity.kt           Compose entry point + nav graph
+  ui/screens/                Home, Versions screens
+  core/
+    LaunchController.kt      Orchestrates version -> download -> launch (stub)
+    GameActivity.kt           Hosts the running game surface (separate process)
+    download/
+      VersionManifestRepository.kt  Live Mojang version list (fully working)
+    jvm/
+      JvmBridge.kt            JNI contract into the native launch layer (stub)
+app/src/main/cpp/
+  jvm_bridge.cpp              Native stub implementing JvmBridge's JNI methods
+```
