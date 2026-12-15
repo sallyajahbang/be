@@ -19,4 +19,12 @@ class GameDirectory(context: Context) {
     fun versionDir(versionId: String): File = File(versions, versionId).apply { mkdirs() }
     fun versionJson(versionId: String): File = File(versionDir(versionId), "$versionId.json")
     fun versionJar(versionId: String): File = File(versionDir(versionId), "$versionId.jar")
+    fun nativesDir(versionId: String): File = File(versionDir(versionId), "natives").apply { mkdirs() }
+
+    /** Daftar id versi yang sudah terpasang (ada .jar-nya) di penyimpanan lokal. */
+    fun installedVersionIds(): List<String> =
+        versions.listFiles { f -> f.isDirectory }
+            ?.map { it.name }
+            ?.filter { versionJar(it).exists() }
+            ?: emptyList()
 }

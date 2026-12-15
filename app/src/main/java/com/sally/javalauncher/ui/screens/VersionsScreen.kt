@@ -19,59 +19,26 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.sally.javalauncher.core.GameDirectory
-import com.sally.javalauncher.core.mojang.InstallStep
-import com.sally.javalauncher.core.mojang.MojangRepository
-import com.sally.javalauncher.core.mojang.VersionInstaller
-import com.sally.javalauncher.core.mojang.VersionManifestEntry
-import kotlinx.coroutines.launch
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.sally.javalauncher.ui.viewmodel.VersionRowState
+import com.sally.javalauncher.ui.viewmodel.VersionsViewModel
 
-private sealed class RowState {
-    data object NotInstalled : RowState()
-    data object Installed : RowState()
-    data class Installing(val label: String, val done: Int, val total: Int) : RowState()
-    data class Error(val message: String) : RowState()
-}
-
+/**
+ * UI murni: semua state (daftar versi, status download) dan proses download
+ * sebenarnya hidup di VersionsViewModel, bukan di sini. Jadi pindah tab lewat
+ * bottom nav tidak membatalkan download yang sedang jalan ataupun bikin
+ * daftar versi ke-fetch ulang — lihat komen di VersionsViewModel.
+ */
 @Composable
-fun VersionsScreen() {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    val repository = remember { MojangRepository() }
-    val gameDirectory = remember { GameDirectory(context) }
-    val installer = remember { VersionInstaller(gameDirectory, repository) }
-
-    var versions by remember { mutableStateOf<List<VersionManifestEntry>?>(null) }
-    var loadError by remember { mutableStateOf<String?>(null) }
-    val rowStates = remember { mutableStateMapOf<String, RowState>() }
-
-    LaunchedEffect(Unit) {
-        try {
-            val manifest = repository.fetchManifest()
-            versions = manifest.versions
-            // Tandai versi yang file jar-nya sudah ada sebagai Installed
-            manifest.versions.forEach { v ->
-                if (gameDirectory.versionJar(v.id).exists()) {
-                    rowStates[v.id] = RowState.Installed
-                }
-            }
-        } catch (e: Exception) {
-            loadError = e.message ?: "Gagal mengambil daftar versi"
-        }
-    }
+fun VersionsScreen(viewModel: VersionsViewModel = viewModel()) {
+    val versions = viewModel.versions
+    val loadError = viewModel.loadError
+    val rowStates = viewModel.rowStates
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
         Text(
@@ -81,25 +48,28 @@ fun VersionsScreen() {
         )
 
         when {
-            loadError != null -> Text(
-                "Gagal memuat daftar versi: $loadError",
-                color = MaterialTheme.colorScheme.error
-            )
+            loadError != null -> Column {
+                Text(
+                    "Gagal memuat daftar versi: $loadError",
+                    color = MaterialTheme.colorScheme.error
+                )
+                TextButton(onClick = { viewModel.retryLoad() }) { Text("Coba lagi") }
+            }
 
             versions == null -> Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(modifier = Modifier.padding(32.dp))
             }
 
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(versions!!, key = { it.id }) { version ->
-                    val state = rowStates[version.id] ?: RowState.NotInstalled
+                items(versions, key = { it.id }) { version ->
+                    val state = rowStates[version.id] ?: VersionRowState.NotInstalled
 
                     Card(modifier = Modifier.fillMaxWidth()) {
                         ListItem(
                             headlineContent = { Text(version.id) },
                             supportingContent = {
                                 when (state) {
-                                    is RowState.Installing -> Column {
+                                    is VersionRowState.Installing -> Column {
                                         Text(state.label, style = MaterialTheme.typography.bodySmall)
                                         LinearProgressIndicator(
                                             progress = {
@@ -108,7 +78,7 @@ fun VersionsScreen() {
                                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
                                         )
                                     }
-                                    is RowState.Error -> Text(
+                                    is VersionRowState.Error -> Text(
                                         "Gagal: ${state.message}",
                                         color = MaterialTheme.colorScheme.error
                                     )
@@ -117,30 +87,17 @@ fun VersionsScreen() {
                             },
                             trailingContent = {
                                 when (state) {
-                                    RowState.NotInstalled, is RowState.Error -> IconButton(onClick = {
-                                        rowStates[version.id] = RowState.Installing("Menyiapkan...", 0, 1)
-                                        scope.launch {
-                                            try {
-                                                installer.install(version) { step ->
-                                                    rowStates[version.id] = when (step) {
-                                                        is InstallStep.Downloading ->
-                                                            RowState.Installing(step.label, step.doneCount, step.totalCount)
-                                                        InstallStep.Done -> RowState.Installed
-                                                    }
-                                                }
-                                            } catch (e: Exception) {
-                                                rowStates[version.id] = RowState.Error(e.message ?: "unknown")
-                                            }
-                                        }
-                                    }) {
+                                    VersionRowState.NotInstalled, is VersionRowState.Error -> IconButton(
+                                        onClick = { viewModel.install(version) }
+                                    ) {
                                         Icon(Icons.Filled.Download, contentDescription = "Unduh ${version.id}")
                                     }
-                                    RowState.Installed -> Icon(
+                                    VersionRowState.Installed -> Icon(
                                         Icons.Filled.CheckCircle,
                                         contentDescription = "Terpasang",
                                         tint = MaterialTheme.colorScheme.primary
                                     )
-                                    is RowState.Installing -> CircularProgressIndicator(modifier = Modifier.padding(4.dp))
+                                    is VersionRowState.Installing -> CircularProgressIndicator(modifier = Modifier.padding(4.dp))
                                 }
                             }
                         )

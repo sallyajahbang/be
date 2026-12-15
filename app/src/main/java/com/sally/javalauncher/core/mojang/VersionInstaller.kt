@@ -78,16 +78,31 @@ class VersionInstaller(
     private fun downloadVerified(url: String, dest: File, expectedSha1: String) {
         if (dest.exists() && sha1Of(dest) == expectedSha1) return // sudah ada & valid, skip
 
-        val request = Request.Builder().url(url).build()
-        client.newCall(request).execute().use { response ->
-            check(response.isSuccessful) { "HTTP ${response.code} buat $url" }
-            dest.parentFile?.mkdirs()
-            dest.outputStream().use { out -> response.body!!.byteStream().copyTo(out) }
-        }
+        // Download ke file sementara ".part" dulu. "dest" cuma pernah diisi
+        // file yang sudah lengkap & lolos verifikasi SHA-1 — jadi kalau proses
+        // ini ke-cancel/mati di tengah jalan (mis. coroutine dibatalkan),
+        // tidak ada file setengah-download yang keanggap valid di percobaan
+        // berikutnya.
+        val partFile = File(dest.parentFile, "${dest.name}.part")
+        try {
+            val request = Request.Builder().url(url).build()
+            client.newCall(request).execute().use { response ->
+                check(response.isSuccessful) { "HTTP ${response.code} buat $url" }
+                partFile.parentFile?.mkdirs()
+                partFile.outputStream().use { out -> response.body!!.byteStream().copyTo(out) }
+            }
 
-        val actualSha1 = sha1Of(dest)
-        check(actualSha1 == expectedSha1) {
-            "SHA-1 tidak cocok buat $url (dapat $actualSha1, harusnya $expectedSha1)"
+            val actualSha1 = sha1Of(partFile)
+            check(actualSha1 == expectedSha1) {
+                "SHA-1 tidak cocok buat $url (dapat $actualSha1, harusnya $expectedSha1)"
+            }
+
+            if (dest.exists()) dest.delete()
+            if (!partFile.renameTo(dest)) {
+                partFile.copyTo(dest, overwrite = true)
+            }
+        } finally {
+            partFile.delete() // bersihkan sisa .part kalau gagal di tengah jalan
         }
     }
 
