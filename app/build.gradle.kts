@@ -86,5 +86,8 @@ dependencies {
     // HTTP client, dipakai nanti buat ambil version manifest & download asset Mojang
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
+    // Coroutines, dipakai buat download di background thread (Dispatchers.IO)
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
