@@ -49,10 +49,38 @@ class ShellService(private val base: Context) : IShell.Stub() {
     "Error set mode: ${e.cause ?: e}\n"
   }
 
+  private val owners = java.util.concurrent.ConcurrentHashMap<Int, String>() // displayId -> package
+
+  /** Tarik kembali aplikasi yang "kabur" ke layar utama saat pindah activity. */
+  private val watcher = java.util.concurrent.Executors.newSingleThreadScheduledExecutor().apply {
+    scheduleWithFixedDelay({ pullBack() }, 500, 500, java.util.concurrent.TimeUnit.MILLISECONDS)
+  }
+
+  private fun pullBack() {
+    if (owners.isEmpty()) return
+    try {
+      val atm = Class.forName("android.app.ActivityTaskManager").getMethod("getService").invoke(null)!!
+      val stacks = atm.javaClass.getMethod("getAllStackInfos").invoke(atm) as List<*>
+      val int = Int::class.javaPrimitiveType
+      for (st in stacks) {
+        val c = st!!.javaClass
+        if (c.getField("displayId").getInt(st) != 0 || !c.getField("visible").getBoolean(st)) continue
+        val names = c.getField("taskNames").get(st) as Array<*>
+        val pkg = (names.lastOrNull() as? String)?.substringBefore('/') ?: continue
+        val target = owners.entries.firstOrNull { it.value == pkg }?.key ?: continue
+        atm.javaClass.getMethod("moveStackToDisplay", int, int)
+          .invoke(atm, c.getField("stackId").getInt(st), target)
+      }
+    } catch (e: Exception) {
+      android.util.Log.w("FloatSpace", "pullBack", e)
+    }
+  }
+
   override fun setSurface(id: Int, surface: Surface?) { displays[id]?.surface = surface }
 
   override fun launch(id: Int, component: String): String {
     if (id !in displays) return "display belum ada"
+    owners[id] = component.substringBefore('/')
     val p = ProcessBuilder("am", "start", "-S", "--display", "$id", "--windowingMode", "1", "-n", component)
       .redirectErrorStream(true).start()
     return modeError + p.inputStream.bufferedReader().readText()
@@ -83,6 +111,7 @@ class ShellService(private val base: Context) : IShell.Stub() {
   }
 
   @Synchronized override fun release(id: Int, pkg: String) {
+    owners.remove(id)
     ProcessBuilder("am", "force-stop", pkg).start().waitFor()
     displays.remove(id)?.release()
   }
