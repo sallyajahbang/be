@@ -10,7 +10,7 @@ import kotlin.system.exitProcess
 
 /** Jalan di proses shell (uid 2000) lewat Shizuku. */
 class ShellService(private val base: Context) : IShell.Stub() {
-  private var display: VirtualDisplay? = null
+  private val displays = HashMap<Int, VirtualDisplay>()
 
   private class ShellContext(c: Context) : ContextWrapper(c) {
     override fun getPackageName() = "com.android.shell"
@@ -28,43 +28,44 @@ class ShellService(private val base: Context) : IShell.Stub() {
     val dm = ctor.newInstance(ShellContext(base))
     // PUBLIC | PRESENTATION | OWN_CONTENT_ONLY | SUPPORTS_TOUCH
     val flags = 1 or 2 or 8 or (1 shl 6)
-    display = dm.createVirtualDisplay("FloatSpace", w, h, dpi, surface, flags)
-    return display!!.display.displayId
+    val d = dm.createVirtualDisplay("FloatSpace-${System.nanoTime()}", w, h, dpi, surface, flags)
+    displays[d.display.displayId] = d
+    return d.display.displayId
   }
 
-  override fun setSurface(surface: Surface?) { display?.surface = surface }
+  override fun setSurface(id: Int, surface: Surface?) { displays[id]?.surface = surface }
 
-  override fun launch(component: String): String {
-    val id = display?.display?.displayId ?: return "display belum ada"
+  override fun launch(id: Int, component: String): String {
+    if (id !in displays) return "display belum ada"
     val p = ProcessBuilder("am", "start", "-S", "--display", "$id", "-n", component)
       .redirectErrorStream(true).start()
     return p.inputStream.bufferedReader().readText()
   }
 
-  private fun inject(e: InputEvent) {
-    val id = display?.display?.displayId ?: return
+  private fun inject(id: Int, e: InputEvent) {
+    if (id !in displays) return
     e.javaClass.getMethod("setDisplayId", Int::class.javaPrimitiveType).invoke(e, id)
     input.javaClass.getMethod("injectInputEvent", InputEvent::class.java, Int::class.javaPrimitiveType)
       .invoke(input, e, 0)
   }
 
-  override fun touch(e: MotionEvent) {
+  override fun touch(id: Int, e: MotionEvent) {
     val n = e.pointerCount
     val props = Array(n) { i -> MotionEvent.PointerProperties().also { e.getPointerProperties(i, it) } }
     val coords = Array(n) { i -> MotionEvent.PointerCoords().also { e.getPointerCoords(i, it) } }
     val copy = MotionEvent.obtain(e.downTime, e.eventTime, e.action, n, props, coords,
       0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
-    inject(copy)
+    inject(id, copy)
     copy.recycle()
   }
 
-  override fun back() {
+  override fun back(id: Int) {
     val t = SystemClock.uptimeMillis()
     for (action in intArrayOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
-      inject(KeyEvent(t, t, action, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD))
+      inject(id, KeyEvent(t, t, action, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0, InputDevice.SOURCE_KEYBOARD))
     }
   }
 
-  override fun release() { display?.release(); display = null }
-  override fun destroy() { release(); exitProcess(0) }
+  @Synchronized override fun release(id: Int) { displays.remove(id)?.release() }
+  override fun destroy() { displays.values.forEach { it.release() }; exitProcess(0) }
 }

@@ -13,20 +13,26 @@ import rikka.shizuku.Shizuku
 import kotlin.math.roundToInt
 
 class FloatService : Service() {
+  private class Win(val component: String) {
+    lateinit var root: LinearLayout
+    lateinit var lp: WindowManager.LayoutParams
+    var displayId = -1
+  }
+
   private var shell: IShell? = null
-  private var root: LinearLayout? = null
-  private var screen: SurfaceView? = null
-  private var component = ""
-  private var displayId = -1
+  private var binding = false
+  private val windows = LinkedHashMap<String, Win>()
+  private val pending = LinkedHashSet<String>()
   private val wm by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
   private val args by lazy {
     Shizuku.UserServiceArgs(ComponentName(packageName, ShellService::class.java.name))
-      .daemon(false).processNameSuffix("shell").version(1)
+      .daemon(false).processNameSuffix("shell").version(2)
   }
   private val conn = object : ServiceConnection {
     override fun onServiceConnected(n: ComponentName, b: IBinder) {
       shell = IShell.Stub.asInterface(b)
-      showWindow()
+      pending.forEach { open(it) }
+      pending.clear()
     }
     override fun onServiceDisconnected(n: ComponentName) { stopSelf() }
   }
@@ -43,14 +49,12 @@ class FloatService : Service() {
   }
 
   override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
-    component = i?.getStringExtra("component") ?: return START_NOT_STICKY
-    if (shell == null) Shizuku.bindUserService(args, conn) else launch()
+    val component = i?.getStringExtra("component") ?: return START_NOT_STICKY
+    if (shell != null) open(component) else {
+      pending.add(component)
+      if (!binding) { binding = true; Shizuku.bindUserService(args, conn) }
+    }
     return START_NOT_STICKY
-  }
-
-  private fun launch() = safe {
-    val out = shell!!.launch(component)
-    if (out.contains("Error") || out.contains("Exception")) toast(out)
   }
 
   private fun safe(block: () -> Unit) {
@@ -59,52 +63,58 @@ class FloatService : Service() {
 
   private fun toast(s: String) = Toast.makeText(this, s.take(300), Toast.LENGTH_LONG).show()
 
-  private fun showWindow() {
-    if (root != null) return launch()
+  /** Satu aplikasi = satu jendela. Kalau sudah ada, naikkan ke depan. */
+  private fun open(component: String) {
+    windows[component]?.let { wm.removeView(it.root); wm.addView(it.root, it.lp); return }
+    val win = Win(component)
     val m = resources.displayMetrics
-    val w = (m.widthPixels * 0.72f).roundToInt()
-    val h = (m.heightPixels * 0.6f).roundToInt()
+    val w = (m.widthPixels * 0.62f).roundToInt()
+    val h = (m.heightPixels * 0.45f).roundToInt()
     val lp = WindowManager.LayoutParams(-2, -2,
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
       WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
     lp.gravity = Gravity.TOP or Gravity.START
-    lp.x = 60; lp.y = 160
+    lp.x = 40 + windows.size % 5 * 60; lp.y = 120 + windows.size % 5 * 140
+    win.lp = lp
 
     val view = SurfaceView(this)
-    screen = view
     view.holder.setFixedSize(w, h)
     view.holder.addCallback(object : SurfaceHolder.Callback {
       override fun surfaceCreated(holder: SurfaceHolder) {}
       override fun surfaceChanged(holder: SurfaceHolder, f: Int, sw: Int, sh: Int) = safe {
-        if (displayId < 0) {
-          displayId = shell!!.create(holder.surface, w, h, (m.densityDpi * 0.75f).roundToInt())
-          launch()
-        } else shell!!.setSurface(holder.surface)
+        if (win.displayId < 0) {
+          win.displayId = shell!!.create(holder.surface, w, h, (m.densityDpi * 0.65f).roundToInt())
+          val out = shell!!.launch(win.displayId, component)
+          if (out.contains("Error") || out.contains("Exception")) toast(out)
+        } else shell!!.setSurface(win.displayId, holder.surface)
       }
-      override fun surfaceDestroyed(holder: SurfaceHolder) = safe { shell?.setSurface(null) }
+      override fun surfaceDestroyed(holder: SurfaceHolder) = safe { shell?.setSurface(win.displayId, null) }
     })
-    view.setOnTouchListener { _, e -> safe { shell?.touch(e) }; true }
+    view.setOnTouchListener { _, e -> safe { shell?.touch(win.displayId, e) }; true }
 
     val bar = LinearLayout(this)
     bar.setBackgroundColor(Color.rgb(32, 32, 36))
-    fun button(text: String, action: (TextView) -> Unit) = TextView(this).also { b ->
-      b.text = text; b.textSize = 18f; b.setTextColor(Color.WHITE); b.setPadding(36, 18, 36, 18)
-      b.setOnClickListener { action(b) }
+    fun button(text: String, action: () -> Unit) {
+      val b = TextView(this)
+      b.text = text; b.textSize = 18f; b.setTextColor(Color.WHITE); b.setPadding(30, 16, 30, 16)
+      b.setOnClickListener { action() }
       bar.addView(b)
     }
     val handle = TextView(this)
-    handle.text = "⠿"; handle.textSize = 18f; handle.setTextColor(Color.GRAY); handle.setPadding(36, 18, 36, 18)
+    val info = safeLabel(component)
+    handle.text = "⠿ $info"; handle.textSize = 15f; handle.maxLines = 1
+    handle.setTextColor(Color.LTGRAY); handle.setPadding(24, 20, 8, 16)
     bar.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
-    button("‹") { safe { shell?.back() } }
+    button("‹") { safe { shell?.back(win.displayId) } }
     button("—") { view.visibility = if (view.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
-    button("✕") { stopSelf() }
+    button("✕") { close(win) }
 
     var dx = 0f; var dy = 0f
     handle.setOnTouchListener { _, e ->
       if (e.actionMasked == MotionEvent.ACTION_DOWN) { dx = lp.x - e.rawX; dy = lp.y - e.rawY }
       if (e.actionMasked == MotionEvent.ACTION_MOVE) {
         lp.x = (e.rawX + dx).roundToInt(); lp.y = (e.rawY + dy).roundToInt()
-        root?.let { wm.updateViewLayout(it, lp) }
+        wm.updateViewLayout(win.root, lp)
       }
       true
     }
@@ -113,14 +123,27 @@ class FloatService : Service() {
     box.orientation = LinearLayout.VERTICAL
     box.addView(bar, LinearLayout.LayoutParams(w, -2))
     box.addView(view, LinearLayout.LayoutParams(w, h))
-    root = box
+    win.root = box
+    windows[component] = win
     wm.addView(box, lp)
   }
 
+  private fun safeLabel(component: String): String = try {
+    packageManager.getActivityInfo(ComponentName.unflattenFromString(component)!!, 0)
+      .loadLabel(packageManager).toString()
+  } catch (e: Exception) { component.substringBefore('/') }
+
+  private fun close(win: Win) {
+    windows.remove(win.component)
+    wm.removeView(win.root)
+    safe { shell?.release(win.displayId) }
+    if (windows.isEmpty()) stopSelf()
+  }
+
   override fun onDestroy() {
-    root?.let { wm.removeView(it) }
-    root = null
-    if (shell != null) try { Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
+    windows.values.forEach { wm.removeView(it.root) }
+    windows.clear()
+    if (binding) try { Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
     super.onDestroy()
   }
 }
