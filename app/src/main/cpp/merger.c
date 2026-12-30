@@ -72,12 +72,37 @@ static void to_land(int x, int y, double *lx, double *ly) {
     *ly = flip ? u : 1 - u;
 }
 
+struct trig { int preset, mode, finger, down; double tx, ty, px, py, val, cur, next; };
+static double sw_x[4], sw_y[4], aspect;
+static struct trig tr[16];
+
+static int near(double x, double y, double a, double b) { return hypot((x - a) * aspect, y - b) < 0.08; }
+static void vmove(int slot, double lx, double ly, int id) {
+    int x, y; to_raw(lx, ly, &x, &y);
+    emit(EV_ABS, ABS_MT_SLOT, slot);
+    if (id) emit(EV_ABS, ABS_MT_TRACKING_ID, id);
+    emit(EV_ABS, ABS_MT_POSITION_X, x);
+    emit(EV_ABS, ABS_MT_POSITION_Y, y);
+}
+
+// argumen: flip aspek { P sx sy | T mode tx ty px py nilai }...  (posisi per seribu)
 int main(int argc, char **argv) {
-    if (argc < 7) die("argumen kurang");
-    double tx = atoi(argv[1]) / 100.0, ty = atoi(argv[2]) / 100.0;
-    double px = atoi(argv[3]) / 100.0, py = atoi(argv[4]) / 100.0;
-    double speed = 0.1 + atoi(argv[5]) / 100.0 * 1.5; // tinggi layar per detik
-    flip = atoi(argv[6]);
+    if (argc < 3) die("argumen kurang");
+    flip = atoi(argv[1]); aspect = atoi(argv[2]) / 1000.0;
+    int np = 0, nt = 0, per = 0;
+    for (int i = 3; i < argc;) {
+        if (argv[i][0] == 'P' && i + 2 < argc && np < 4) {
+            sw_x[np] = atoi(argv[i + 1]) / 1000.0; sw_y[np] = atoi(argv[i + 2]) / 1000.0;
+            np++; per = 0; i += 3;
+        } else if (argv[i][0] == 'T' && i + 6 < argc && np && nt < 16 && per < 4) {
+            struct trig *t = &tr[nt++];
+            t->preset = np - 1; t->finger = per++; t->mode = atoi(argv[i + 1]);
+            t->tx = atoi(argv[i + 2]) / 1000.0; t->ty = atoi(argv[i + 3]) / 1000.0;
+            t->px = atoi(argv[i + 4]) / 1000.0; t->py = atoi(argv[i + 5]) / 1000.0;
+            t->val = atoi(argv[i + 6]) / 100.0;
+            i += 7;
+        } else die("argumen salah");
+    }
 
     find_touch();
     struct input_absinfo ax, ay, as;
@@ -85,22 +110,24 @@ int main(int argc, char **argv) {
     ioctl(in, EVIOCGABS(ABS_MT_POSITION_Y), &ay);
     ioctl(in, EVIOCGABS(ABS_MT_SLOT), &as);
     maxx = ax.maximum; maxy = ay.maximum;
-    int vslot = as.maximum < 31 ? as.maximum : 31;
+    int top = as.maximum < 31 ? as.maximum : 31;
 
     make_virtual();
-    sleep(1); // tunggu jari terangkat sebelum grab
+    sleep(1);
     if (ioctl(in, EVIOCGRAB, 1) < 0) die("grab gagal");
-    puts("jalan"); fflush(stdout);
+    puts("jalan 1"); fflush(stdout);
 
-    int slot = as.value, n = 0, trig = -1, down = 0;
-    int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0};
+    int slot = as.value, n = 0, preset = 0;
+    int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0}, held[32];
+    double lx[32], ly[32];
+    memset(held, 0, sizeof held);
     struct input_event frame[256];
-    double last = now(), cur = py, wait = 0;
-    struct pollfd pf[2] = {{in, POLLIN, 0}, {0, POLLIN, 0}}; // fd 0 putus = app mati
+    double last = now();
+    struct pollfd pf[2] = {{in, POLLIN, 0}, {0, POLLIN, 0}};
 
     for (;;) {
         int r = poll(pf, 2, 8);
-        if (r > 0 && pf[1].revents) break;
+        if (r > 0 && pf[1].revents) break; // app mati
         if (r > 0 && pf[0].revents) {
             struct input_event e;
             if (read(in, &e, sizeof e) != sizeof e) break;
@@ -108,48 +135,52 @@ int main(int argc, char **argv) {
             if (e.type == EV_ABS && e.code == ABS_MT_POSITION_X) sx[slot] = e.value;
             if (e.type == EV_ABS && e.code == ABS_MT_POSITION_Y) sy[slot] = e.value;
             if (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID) {
-                if (e.value >= 0) fresh[slot] = 1;
-                else if (slot == trig) trig = -1;
+                fresh[slot] = e.value >= 0; held[slot] = 0;
             }
             if (n < 256) frame[n++] = e;
             if (!(e.type == EV_SYN && e.code == SYN_REPORT)) continue;
-            for (int i = 0; i < n - 1; i++) emit(frame[i].type, frame[i].code, frame[i].value);
+            for (int i = 0; i < n; i++) emit(frame[i].type, frame[i].code, frame[i].value);
             n = 0;
             for (int i = 0; i < 32; i++) if (fresh[i]) {
-                double lx, ly;
-                to_land(sx[i], sy[i], &lx, &ly);
-                if (trig < 0 && hypot((lx - tx) * 2, ly - ty) < 0.12) trig = i;
-                fresh[i] = 0;
+                fresh[i] = 0; held[i] = 1;
+                to_land(sx[i], sy[i], &lx[i], &ly[i]); // posisi awal sentuhan
+                for (int p = 0; p < np; p++)
+                    if (p != preset && near(lx[i], ly[i], sw_x[p], sw_y[p])) {
+                        preset = p; printf("jalan %d\n", p + 1); fflush(stdout);
+                    }
             }
-            emit(EV_SYN, SYN_REPORT, 0);
         }
-        if (n) continue; // jangan sisipkan di tengah frame
+        if (n) continue;
         double t = now(), dt = t - last;
         if (dt < 0.008) continue;
         last = t;
-        int x, y;
-        if (trig >= 0 && !down && t >= wait) {
-            cur = py; to_raw(px, cur, &x, &y);
-            emit(EV_ABS, ABS_MT_SLOT, vslot);
-            emit(EV_ABS, ABS_MT_TRACKING_ID, 30000);
-            emit(EV_ABS, ABS_MT_POSITION_X, x);
-            emit(EV_ABS, ABS_MT_POSITION_Y, y);
-            down = 1;
-        } else if (down && (trig < 0 || cur - py > 0.25 || cur > 0.97)) {
-            emit(EV_ABS, ABS_MT_SLOT, vslot);
-            emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
-            down = 0; wait = t + 0.02;
-        } else if (down) {
-            cur += speed * dt; to_raw(px, cur, &x, &y);
-            emit(EV_ABS, ABS_MT_SLOT, vslot);
-            emit(EV_ABS, ABS_MT_POSITION_X, x);
-            emit(EV_ABS, ABS_MT_POSITION_Y, y);
-        } else continue;
-        emit(EV_ABS, ABS_MT_SLOT, slot);
-        emit(EV_SYN, SYN_REPORT, 0);
+        int wrote = 0;
+        for (int k = 0; k < nt; k++) {
+            struct trig *g = &tr[k];
+            int v = top - g->finger, on = 0;
+            if (g->preset == preset)
+                for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty)) on = 1;
+            // mode 0 = geser, 1 = rapid fire
+            if (on && !g->down && t >= g->next) {
+                g->cur = g->py; g->down = 1; g->next = t + 0.5 / (4 + g->val * 16);
+                vmove(v, g->px, g->py, 30000 + g->finger); wrote = 1;
+            } else if (g->down && (!on || (g->mode == 1 ? t >= g->next
+                       : g->cur - g->py > 0.25 || g->cur > 0.97))) {
+                emit(EV_ABS, ABS_MT_SLOT, v);
+                emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
+                g->down = 0; wrote = 1;
+                g->next = t + (g->mode == 1 ? 0.5 / (4 + g->val * 16) : 0.02);
+            } else if (g->down && g->mode == 0) {
+                g->cur += (0.1 + g->val * 1.5) * dt;
+                vmove(v, g->px, g->cur, 0); wrote = 1;
+            }
+        }
+        if (wrote) {
+            emit(EV_ABS, ABS_MT_SLOT, slot);
+            emit(EV_SYN, SYN_REPORT, 0);
+        }
     }
     ioctl(in, EVIOCGRAB, 0);
     ioctl(out, UI_DEV_DESTROY);
-    puts("selesai");
     return 0;
 }

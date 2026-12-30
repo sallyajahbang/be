@@ -9,6 +9,8 @@ import android.graphics.drawable.GradientDrawable
 import android.os.*
 import android.view.*
 import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import kotlin.math.abs
 
@@ -19,23 +21,37 @@ class OverlayService : Service() {
     private var editing = false
     private var active = false
     private var open = false
-    private var speed = 30
+    private var cur = 0
+    private var popup: View? = null
+    private val markers = mutableListOf<Marker>()
+    private val ui = Handler(Looper.getMainLooper())
+    private lateinit var presets: JSONArray
 
     private lateinit var panel: LinearLayout
     private lateinit var panelLp: WindowManager.LayoutParams
-    private lateinit var trigger: Marker
-    private lateinit var pull: Marker
 
-    private class Marker(val view: TextView, val lp: WindowManager.LayoutParams, val key: String,
-                         val dx: Float, val dy: Float)
+    private class Marker(val view: View, val lp: WindowManager.LayoutParams, val obj: JSONObject,
+                         val kx: String, val ky: String)
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, MacroService::class.java.name))
-            .daemon(false).processNameSuffix("macro").version(2)
+            .daemon(false).processNameSuffix("macro").version(3)
     }
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b) }
         override fun onServiceDisconnected(n: ComponentName) { macro = null; active = false; draw() }
+    }
+
+    // perbarui label preset aktif
+    private val watch = object : Runnable {
+        override fun run() {
+            if (!active) return
+            val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service mati"
+            if (st.startsWith("jalan")) {
+                (panel.getChildAt(0) as? TextView)?.text = "● S" + st.substringAfter(' ')
+            } else if (st != "mulai") { active = false; draw(); toast("Gagal: $st"); return }
+            ui.postDelayed(this, 500)
+        }
     }
 
     override fun onBind(i: Intent?): IBinder? = null
@@ -48,17 +64,26 @@ class OverlayService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_edit).build())
         wm = getSystemService(WindowManager::class.java)
         prefs = getSharedPreferences("cfg", MODE_PRIVATE)
-        speed = prefs.getInt("speed", 30)
+        presets = JSONArray(prefs.getString("presets", "[]"))
+        if (presets.length() == 0) addPreset()
         Shizuku.bindUserService(args, conn)
-
-        trigger = marker("t", "PEMICU", Color.RED, 0.85f, 0.65f)
-        pull = marker("p", "GESER ↓", Color.GREEN, 0.65f, 0.35f)
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         panelLp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
         panelLp.y = 100
         wm.addView(panel, panelLp)
         draw()
     }
+
+    private fun newTrigger() = JSONObject().put("mode", 0).put("val", 30)
+        .put("tx", 0.85).put("ty", 0.65).put("px", 0.65).put("py", 0.35)
+
+    private fun addPreset() {
+        presets.put(JSONObject().put("sx", 0.4 + presets.length() * 0.1).put("sy", 0.9)
+            .put("t", JSONArray().put(newTrigger())))
+        save()
+    }
+
+    private fun save() = prefs.edit().putString("presets", presets.toString()).apply()
 
     private fun screen() = Point().also { wm.defaultDisplay.getRealSize(it) }
 
@@ -86,60 +111,128 @@ class OverlayService : Service() {
         }
     }
 
-    private fun marker(key: String, label: String, color: Int, dx: Float, dy: Float): Marker {
+    private fun marker(label: String, color: Int, obj: JSONObject, kx: String, ky: String) {
         val v = TextView(this).apply {
             text = label; textSize = 11f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL; setColor(color and 0x55FFFFFF); setStroke(3, color)
             }
         }
-        val lp = params(0, 0)
-        drag(v, lp, v, { editing }) {}
-        return Marker(v, lp, key, dx, dy).also { place(it, true) }
+        val s = screen(); val d = (s.y * 0.16f).toInt()
+        val lp = params(d, d)
+        lp.x = (obj.getDouble(kx) * s.x).toInt() - d / 2
+        lp.y = (obj.getDouble(ky) * s.y).toInt() - d / 2
+        drag(v, lp, v, { true }) {}
+        wm.addView(v, lp)
+        markers.add(Marker(v, lp, obj, kx, ky))
     }
 
-    // ukuran dan posisi disimpan sebagai pecahan layar landscape
-    private fun place(m: Marker, add: Boolean) {
-        val s = screen(); val w = maxOf(s.x, s.y); val h = minOf(s.x, s.y)
-        val d = (h * 0.24f).toInt()
-        m.lp.width = d; m.lp.height = d
-        m.lp.x = (prefs.getFloat(m.key + "x", m.dx) * w).toInt() - d / 2
-        m.lp.y = (prefs.getFloat(m.key + "y", m.dy) * h).toInt() - d / 2
-        m.lp.flags = if (editing) m.lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-            else m.lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        m.view.visibility = if (editing) View.VISIBLE else View.GONE
-        if (add) wm.addView(m.view, m.lp) else wm.updateViewLayout(m.view, m.lp)
-    }
-
-    private fun save() {
-        val s = screen()
-        val e = prefs.edit().putInt("speed", speed)
-        for (m in listOf(trigger, pull)) {
-            e.putFloat(m.key + "x", ((m.lp.x + m.lp.width / 2f) / s.x).coerceIn(0f, 1f))
-            e.putFloat(m.key + "y", ((m.lp.y + m.lp.height / 2f) / s.y).coerceIn(0f, 1f))
+    private fun showMarkers() {
+        editing = true
+        val p = presets.getJSONObject(cur); val t = p.getJSONArray("t")
+        marker("SENJATA ${cur + 1}", Color.CYAN, p, "sx", "sy")
+        for (i in 0 until t.length()) {
+            val g = t.getJSONObject(i)
+            marker("PEMICU ${i + 1}", Color.RED, g, "tx", "ty")
+            marker(if (g.getInt("mode") == 0) "GESER ${i + 1}" else "TEMBAK ${i + 1}",
+                Color.GREEN, g, "px", "py")
         }
-        e.apply()
+    }
+
+    private fun savePositions() {
+        val s = screen()
+        for (m in markers) {
+            m.obj.put(m.kx, ((m.lp.x + m.lp.width / 2.0) / s.x).coerceIn(0.0, 1.0))
+            m.obj.put(m.ky, ((m.lp.y + m.lp.height / 2.0) / s.y).coerceIn(0.0, 1.0))
+            wm.removeView(m.view)
+        }
+        markers.clear(); editing = false; save()
+    }
+
+    private fun closePopup() { popup?.let { wm.removeView(it) }; popup = null }
+
+    private fun showPopup() {
+        closePopup()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(30, 20, 30, 20)
+        }
+        fun row() = LinearLayout(this).also { box.addView(it) }
+        fun button(to: LinearLayout, label: String, action: () -> Unit) =
+            to.addView(Button(this).apply { text = label; setOnClickListener { action() } },
+                LinearLayout.LayoutParams(0, -2, 1f))
+
+        val tabs = row()
+        for (i in 0 until presets.length())
+            button(tabs, if (i == cur) "[S${i + 1}]" else "S${i + 1}") { cur = i; showPopup() }
+        if (presets.length() < 4) button(tabs, "+") { addPreset(); cur = presets.length() - 1; showPopup() }
+        if (presets.length() > 1) button(tabs, "Hapus") { presets.remove(cur); cur = 0; save(); showPopup() }
+
+        val t = presets.getJSONObject(cur).getJSONArray("t")
+        for (i in 0 until t.length()) {
+            val g = t.getJSONObject(i)
+            val rapid = g.getInt("mode") == 1
+            val label = TextView(this).apply { setTextColor(Color.WHITE) }
+            fun show(v: Int) {
+                label.text = if (rapid) "Kecepatan tembak: ${4 + v * 16 / 100}/detik" else "Sensi geser: $v"
+            }
+            val head = row()
+            button(head, "Pemicu ${i + 1}: ${if (rapid) "Rapid fire" else "Geser"}") {
+                g.put("mode", if (rapid) 0 else 1); save(); showPopup()
+            }
+            button(head, "Buang") { t.remove(i); save(); showPopup() }
+            show(g.getInt("val"))
+            box.addView(label)
+            box.addView(SeekBar(this).apply {
+                max = 100; progress = g.getInt("val")
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(b: SeekBar, v: Int, u: Boolean) {
+                        g.put("val", v); show(v)
+                    }
+                    override fun onStartTrackingTouch(b: SeekBar) {}
+                    override fun onStopTrackingTouch(b: SeekBar) { save() }
+                })
+            })
+        }
+        if (t.length() < 4) button(row(), "+ Pemicu") { t.put(newTrigger()); save(); showPopup() }
+        val foot = row()
+        button(foot, "Atur posisi") { closePopup(); showMarkers(); open = true; draw() }
+        button(foot, "Tutup") { closePopup() }
+
+        val s = screen()
+        val lp = params((s.x * 0.6f).toInt(), (s.y * 0.85f).toInt())
+        lp.x = (s.x * 0.2f).toInt(); lp.y = (s.y * 0.07f).toInt()
+        popup = ScrollView(this).apply { setBackgroundColor(0xEE222222.toInt()); addView(box) }
+        wm.addView(popup, lp)
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
 
     private fun setActive(on: Boolean) {
-        val m = macro ?: return toast("Shizuku belum tersambung")
+        if (!Shizuku.pingBinder()) return toast("Server Shizuku mati, jalankan lagi")
+        val m = macro ?: run { Shizuku.bindUserService(args, conn); return toast("Menyambung ulang, tekan lagi") }
         try {
-            if (!on) { m.stop(); active = false; return }
+            if (!on) { active = false; m.stop(); return }
             val rot = wm.defaultDisplay.rotation
             if (rot != Surface.ROTATION_90 && rot != Surface.ROTATION_270) return toast("Aktifkan saat landscape")
-            fun pct(k: String, d: Float) = (prefs.getFloat(k, d) * 100).toInt().toString()
-            m.start(arrayOf(applicationInfo.nativeLibraryDir + "/libmerger.so",
-                pct("tx", 0.85f), pct("ty", 0.65f), pct("px", 0.65f), pct("py", 0.35f),
-                "$speed", if (rot == Surface.ROTATION_270) "1" else "0"))
+            val s = screen()
+            val a = mutableListOf(applicationInfo.nativeLibraryDir + "/libmerger.so",
+                if (rot == Surface.ROTATION_270) "1" else "0", "${s.x * 1000 / s.y}")
+            fun pm(o: JSONObject, k: String) = (o.getDouble(k) * 1000).toInt().toString()
+            for (i in 0 until presets.length()) {
+                val p = presets.getJSONObject(i); val t = p.getJSONArray("t")
+                a += listOf("P", pm(p, "sx"), pm(p, "sy"))
+                for (j in 0 until t.length()) {
+                    val g = t.getJSONObject(j)
+                    a += listOf("T", "${g.getInt("mode")}", pm(g, "tx"), pm(g, "ty"),
+                        pm(g, "px"), pm(g, "py"), "${g.getInt("val")}")
+                }
+            }
+            m.start(a.toTypedArray())
             active = true
             toast("Angkat jari 1 detik")
-            Handler(Looper.getMainLooper()).postDelayed({
-                val st = macro?.status()
-                if (active && st != "jalan") { active = false; draw(); toast("Gagal: $st") }
-            }, 2000)
-        } catch (e: RemoteException) { active = false; toast("Service terputus") }
+            ui.removeCallbacks(watch)
+            ui.postDelayed(watch, 1500)
+        } catch (e: RemoteException) { active = false; macro = null; toast("Service terputus") }
     }
 
     private fun draw() {
@@ -158,28 +251,26 @@ class OverlayService : Service() {
         val head = item(if (active) "● ON" else "☰", if (active) 0xCCB71C1C.toInt() else dark) {}
         drag(head, panelLp, panel, { true }) { open = !open; draw() }
         if (!open) return
-        if (!editing) {
-            item(if (active) "Matikan" else "Aktifkan", dark) { setActive(!active) }
-            item("Edit", dark) {
-                if (screen().x < screen().y) toast("Edit saat landscape")
-                else {
-                    if (active) setActive(false)
-                    editing = true; place(trigger, false); place(pull, false)
-                }
-            }
-        } else {
-            item("Sensitivitas: $speed", dark) {}
-            item("+ 5", dark) { speed = (speed + 5).coerceAtMost(100) }
-            item("− 5", dark) { speed = (speed - 5).coerceAtLeast(0) }
-            item("Simpan", 0xCC2E7D32.toInt()) {
-                save(); editing = false; place(trigger, false); place(pull, false)
+        if (editing) {
+            item("Simpan posisi", 0xCC2E7D32.toInt()) { savePositions(); showPopup() }
+            return
+        }
+        item(if (active) "Matikan" else "Aktifkan", dark) { closePopup(); setActive(!active) }
+        item("Edit", dark) {
+            if (screen().x < screen().y) toast("Edit saat landscape")
+            else {
+                if (active) setActive(false)
+                showPopup()
             }
         }
     }
 
     override fun onDestroy() {
+        ui.removeCallbacks(watch)
         try { macro?.stop(); Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
-        listOf(panel, trigger.view, pull.view).forEach { wm.removeView(it) }
+        closePopup()
+        markers.forEach { wm.removeView(it.view) }
+        wm.removeView(panel)
         super.onDestroy()
     }
 }
