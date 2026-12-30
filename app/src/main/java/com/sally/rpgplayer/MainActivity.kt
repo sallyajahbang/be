@@ -2,6 +2,7 @@ package com.sally.rpgplayer
 
 import android.Manifest
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.*
 import android.provider.Settings
@@ -9,56 +10,141 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
+data class Game(val name: String, val path: String)
+
+private fun indexOf(dir: File): File? =
+  listOf("www/index.html", "index.html").map { File(dir, it) }.firstOrNull { it.isFile }
+    ?: dir.listFiles()?.firstOrNull { it.extension.equals("html", true) }
+
+private fun iconOf(dir: File) = indexOf(dir)?.parentFile
+  ?.let { File(it, "icon/icon.png") }?.takeIf { it.isFile }
+  ?.let { BitmapFactory.decodeFile(it.path) }?.asImageBitmap()
+
 class MainActivity : ComponentActivity() {
+  private val prefs by lazy { getSharedPreferences("library", MODE_PRIVATE) }
+
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
     if (Build.VERSION.SDK_INT >= 30) {
       if (!Environment.isExternalStorageManager()) startActivity(
         Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
     } else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
-    setContent { MaterialTheme(colorScheme = darkColorScheme()) { Browser() } }
+    setContent { MaterialTheme(colorScheme = darkColorScheme()) { Surface { App() } } }
   }
 
-  @OptIn(ExperimentalMaterial3Api::class)
+  // stored newest first
+  private fun load(): List<Game> {
+    val a = JSONArray(prefs.getString("games", "[]"))
+    return List(a.length()) { a.getJSONObject(it).let { o -> Game(o.getString("name"), o.getString("path")) } }
+  }
+
+  private fun store(list: List<Game>) = prefs.edit().putString("games",
+    JSONArray(list.map { JSONObject().put("name", it.name).put("path", it.path) }).toString()).apply()
+
   @Composable
-  fun Browser() {
-    val root = Environment.getExternalStorageDirectory()
-    var dir by remember { mutableStateOf(root) }
-    var tick by remember { mutableIntStateOf(0) }
-    val files = remember(dir, tick) {
-      dir.listFiles().orEmpty()
-        .filter { it.isDirectory || it.extension.lowercase() in listOf("html", "exe") }
-        .sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+  fun App() {
+    var games by remember { mutableStateOf(load()) }
+    var picking by remember { mutableStateOf(false) }
+    var chosen by remember { mutableStateOf<File?>(null) }
+    var removing by remember { mutableStateOf<Game?>(null) }
+    fun update(list: List<Game>) { games = list; store(list) }
+
+    if (picking) Picker(onCancel = { picking = false }) { dir ->
+      if (indexOf(dir) == null) toast("Tidak ada game MV/MZ di folder ini")
+      else { chosen = dir; picking = false }
+    } else Library(games, { picking = true }, { removing = it })
+
+    chosen?.let { dir ->
+      var name by remember(dir) { mutableStateOf(if (dir.name == "www") dir.parentFile?.name.orEmpty() else dir.name) }
+      AlertDialog(
+        onDismissRequest = { chosen = null },
+        title = { Text("Nama game") },
+        text = { OutlinedTextField(name, { name = it }, singleLine = true) },
+        confirmButton = {
+          TextButton({
+            update(listOf(Game(name.trim(), dir.path)) + games.filter { it.path != dir.path })
+            chosen = null
+          }, enabled = name.isNotBlank()) { Text("Tambah") }
+        },
+        dismissButton = { TextButton({ chosen = null }) { Text("Batal") } })
     }
-    BackHandler(dir != root) { dir = dir.parentFile ?: root }
-    Scaffold(topBar = {
-      TopAppBar(title = { Text(dir.name) }, actions = { TextButton({ tick++ }) { Text("Muat ulang") } })
-    }) { pad ->
-      LazyColumn(Modifier.padding(pad).fillMaxSize()) {
-        items(files) { f ->
-          ListItem(
-            headlineContent = { Text(f.name) },
-            leadingContent = { Text(if (f.isDirectory) "📁" else "🎮") },
-            modifier = Modifier.clickable { if (f.isDirectory) dir = f else open(f) })
+
+    removing?.let { g ->
+      AlertDialog(
+        onDismissRequest = { removing = null },
+        title = { Text("Hapus ${g.name} dari daftar?") },
+        text = { Text("File game tidak ikut terhapus.") },
+        confirmButton = { TextButton({ update(games - g); removing = null }) { Text("Hapus") } },
+        dismissButton = { TextButton({ removing = null }) { Text("Batal") } })
+    }
+  }
+
+  @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+  @Composable
+  fun Library(games: List<Game>, onAdd: () -> Unit, onHold: (Game) -> Unit) {
+    Scaffold(
+      topBar = { TopAppBar(title = { Text("Game Saya") }) },
+      floatingActionButton = { ExtendedFloatingActionButton(onClick = onAdd) { Text("+ Tambah game") } }
+    ) { pad ->
+      LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.padding(pad).fillMaxSize(),
+        contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        items(games, key = { it.path }) { g ->
+          val icon = remember(g.path) { iconOf(File(g.path)) }
+          Card(Modifier.combinedClickable(onClick = { play(g) }, onLongClick = { onHold(g) })) {
+            Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
+              if (icon != null) Image(icon, g.name, Modifier.fillMaxSize().padding(12.dp))
+              else Text(g.name.take(1).uppercase(), style = MaterialTheme.typography.displayMedium)
+            }
+            Text(g.name, Modifier.padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
         }
       }
     }
   }
 
-  private fun open(f: File) {
-    val base = f.parentFile ?: return
-    val html = if (f.extension.equals("html", true)) f else
-      listOf("www/index.html", "index.html").map { File(base, it) }.firstOrNull { it.isFile }
-    if (html != null) startActivity(Intent(this, GameActivity::class.java).putExtra("html", html.path))
-    else Toast.makeText(this, "Tidak ada game MV/MZ di sini (VX atau exe terkemas belum didukung)", Toast.LENGTH_LONG).show()
+  @OptIn(ExperimentalMaterial3Api::class)
+  @Composable
+  fun Picker(onCancel: () -> Unit, onPick: (File) -> Unit) {
+    val root = Environment.getExternalStorageDirectory()
+    var dir by remember { mutableStateOf(root) }
+    val dirs = remember(dir) {
+      dir.listFiles().orEmpty().filter { it.isDirectory }.sortedBy { it.name.lowercase() }
+    }
+    BackHandler { if (dir == root) onCancel() else dir = dir.parentFile ?: root }
+    Scaffold(
+      topBar = { TopAppBar(title = { Text(dir.name) }, actions = { TextButton(onCancel) { Text("Batal") } }) },
+      bottomBar = { Button({ onPick(dir) }, Modifier.fillMaxWidth().padding(12.dp)) { Text("Pilih folder ini") } }
+    ) { pad ->
+      LazyColumn(Modifier.padding(pad).fillMaxSize()) {
+        items(dirs) { f ->
+          ListItem(headlineContent = { Text(f.name) }, leadingContent = { Text("📁") },
+            modifier = Modifier.clickable { dir = f })
+        }
+      }
+    }
+  }
+
+  private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+
+  private fun play(g: Game) {
+    val html = indexOf(File(g.path)) ?: return toast("Folder game tidak ditemukan")
+    startActivity(Intent(this, GameActivity::class.java).putExtra("html", html.path))
   }
 }
