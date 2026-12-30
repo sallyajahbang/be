@@ -30,6 +30,11 @@ class GameActivity : Activity() {
     }
     web.webChromeClient = WebChromeClient()
     web.webViewClient = object : WebViewClient() {
+      // desktop UA turns MV/MZ stretch off, so force it on once the engine is ready
+      override fun onPageFinished(v: WebView, url: String) = v.evaluateJavascript(
+        "(function(){var t=setInterval(function(){var g=window.Graphics;" +
+        "if(!g||!g._canvas)return;clearInterval(t);g._stretchEnabled=true;" +
+        "g._updateAllElements();document.body.style.background='#000'},200)})()", null)
       override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
         if (r.url.host != host) return null
         val f = find(root, r.url.path.orEmpty())
