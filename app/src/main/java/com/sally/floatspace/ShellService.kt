@@ -76,6 +76,8 @@ class ShellService(private val base: Context) : IShell.Stub() {
     }
   }
 
+  override fun resize(id: Int, w: Int, h: Int, dpi: Int) { displays[id]?.resize(w, h, dpi) }
+
   override fun setSurface(id: Int, surface: Surface?) { displays[id]?.surface = surface }
 
   override fun launch(id: Int, component: String): String {

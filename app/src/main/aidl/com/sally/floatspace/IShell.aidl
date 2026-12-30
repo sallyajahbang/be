@@ -9,5 +9,6 @@ interface IShell {
   oneway void touch(int id, in MotionEvent e) = 4;
   oneway void back(int id) = 5;
   void release(int id, String pkg) = 6;
+  void resize(int id, int w, int h, int dpi) = 7;
   void destroy() = 16777114;
 }
