@@ -37,7 +37,7 @@ class ShellService(private val base: Context) : IShell.Stub() {
 
   override fun launch(id: Int, component: String): String {
     if (id !in displays) return "display belum ada"
-    val p = ProcessBuilder("am", "start", "-S", "--display", "$id", "-n", component)
+    val p = ProcessBuilder("am", "start", "-S", "--display", "$id", "--windowingMode", "1", "-n", component)
       .redirectErrorStream(true).start()
     return p.inputStream.bufferedReader().readText()
   }
