@@ -77,13 +77,17 @@ class FloatService : Service() {
     lp.x = 40 + windows.size % 5 * 60; lp.y = 120 + windows.size % 5 * 140
     win.lp = lp
 
+    // Aplikasi menyisakan ruang status bar walau layar virtual tidak punya: potong bagian itu.
+    val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
+    val crop = if (sbId > 0) (resources.getDimensionPixelSize(sbId) * 0.65f).roundToInt() else 0
+    val vh = h + crop
     val view = SurfaceView(this)
-    view.holder.setFixedSize(w, h)
+    view.holder.setFixedSize(w, vh)
     view.holder.addCallback(object : SurfaceHolder.Callback {
       override fun surfaceCreated(holder: SurfaceHolder) {}
       override fun surfaceChanged(holder: SurfaceHolder, f: Int, sw: Int, sh: Int) = safe {
         if (win.displayId < 0) {
-          win.displayId = shell!!.create(holder.surface, w, h, (m.densityDpi * 0.65f).roundToInt())
+          win.displayId = shell!!.create(holder.surface, w, vh, (m.densityDpi * 0.65f).roundToInt())
           val out = shell!!.launch(win.displayId, component)
           if (out.contains("Error") || out.contains("Exception")) toast(out)
         } else shell!!.setSurface(win.displayId, holder.surface)
@@ -105,8 +109,18 @@ class FloatService : Service() {
     handle.text = "⠿ $info"; handle.textSize = 15f; handle.maxLines = 1
     handle.setTextColor(Color.LTGRAY); handle.setPadding(24, 20, 8, 16)
     bar.addView(handle, LinearLayout.LayoutParams(0, -2, 1f))
+    val frame = FrameLayout(this)
+    val viewLp = FrameLayout.LayoutParams(w, vh)
+    viewLp.topMargin = -crop
+    frame.addView(view, viewLp)
+
+    button("⇕") {
+      viewLp.topMargin = if (viewLp.topMargin == 0) -crop else 0
+      frame.layoutParams.height = if (viewLp.topMargin == 0) vh else h
+      frame.requestLayout()
+    }
     button("‹") { safe { shell?.back(win.displayId) } }
-    button("—") { view.visibility = if (view.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+    button("—") { frame.visibility = if (frame.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
     button("✕") { close(win) }
 
     var dx = 0f; var dy = 0f
@@ -122,7 +136,7 @@ class FloatService : Service() {
     val box = LinearLayout(this)
     box.orientation = LinearLayout.VERTICAL
     box.addView(bar, LinearLayout.LayoutParams(w, -2))
-    box.addView(view, LinearLayout.LayoutParams(w, h))
+    box.addView(frame, LinearLayout.LayoutParams(w, h))
     win.root = box
     windows[component] = win
     wm.addView(box, lp)
