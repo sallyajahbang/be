@@ -82,12 +82,16 @@ class GameActivity : Activity() {
     ui.addView(web)
     val d = resources.displayMetrics.density
     fun key(label: String, code: Int, gravity: Int, x: Int, y: Int) {
-      val btn = Button(this).apply { text = label; alpha = 0.45f; isFocusable = false }
-      btn.background = android.graphics.drawable.GradientDrawable().apply {
-        setColor(0xFFE91E63.toInt()); cornerRadius = 16 * d
+      val btn = ImageButton(this).apply {
+        setImageResource(when (code) { 90 -> R.drawable.ic_check; 27 -> R.drawable.ic_close; 16 -> R.drawable.ic_dash; else -> R.drawable.ic_up })
+        rotation = when (code) { 39 -> 90f; 40 -> 180f; 37 -> 270f; else -> 0f }
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        val p = (14 * d).toInt(); setPadding(p, p, p, p)
+        background = android.graphics.drawable.GradientDrawable().apply {
+          shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(0xFFE91E63.toInt())
+        }
+        contentDescription = label; alpha = 0.55f; isFocusable = false
       }
-      btn.setTextColor(-1)
-      btn.stateListAnimator = null
       btn.setOnTouchListener { _, e ->
         when (e.actionMasked) {
           MotionEvent.ACTION_DOWN -> send("keydown", code)

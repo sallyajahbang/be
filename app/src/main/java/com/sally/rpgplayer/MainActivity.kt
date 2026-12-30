@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.shape.RoundedCornerShape
 
 data class Game(val name: String, val path: String)
 
@@ -96,6 +98,7 @@ class MainActivity : ComponentActivity() {
       var name by remember(dir) { mutableStateOf(titleOf(dir)) }
       AlertDialog(
         onDismissRequest = { chosen = null },
+        icon = { Glyph(R.drawable.ic_game) },
         title = { Text("Nama game") },
         text = { OutlinedTextField(name, { name = it }, singleLine = true) },
         confirmButton = {
@@ -110,6 +113,7 @@ class MainActivity : ComponentActivity() {
     removing?.let { g ->
       AlertDialog(
         onDismissRequest = { removing = null },
+        icon = { Glyph(R.drawable.ic_delete) },
         title = { Text("Hapus ${g.name} dari daftar?") },
         text = { Text("File game tidak ikut terhapus.") },
         confirmButton = { TextButton({ update(games - g); removing = null }) { Text("Hapus") } },
@@ -122,7 +126,7 @@ class MainActivity : ComponentActivity() {
   fun Library(games: List<Game>, onAdd: () -> Unit, onHold: (Game) -> Unit) {
     Scaffold(
       topBar = { TopAppBar(title = { Text("Game Saya") }) },
-      floatingActionButton = { ExtendedFloatingActionButton(onClick = onAdd) { Text("+ Tambah game") } }
+      floatingActionButton = { ExtendedFloatingActionButton(onClick = onAdd, icon = { Glyph(R.drawable.ic_add) }, text = { Text("Tambah game") }) }
     ) { pad ->
       LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.padding(pad).fillMaxSize(),
         contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -133,9 +137,9 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
               val art = icon
               if (art != null) Image(art, g.name, Modifier.fillMaxSize().padding(12.dp))
-              else Text(g.name.take(1).uppercase(), style = MaterialTheme.typography.displayMedium)
+              else Glyph(R.drawable.ic_game, 64)
             }
-            Text(g.name, Modifier.padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(g.name, Modifier.padding(8.dp), minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
           }
         }
       }
@@ -152,17 +156,37 @@ class MainActivity : ComponentActivity() {
     }
     BackHandler { if (dir == root) onCancel() else dir = dir.parentFile ?: root }
     Scaffold(
-      topBar = { TopAppBar(title = { Text(dir.name) }, actions = { TextButton(onCancel) { Text("Batal") } }) },
-      bottomBar = { Button({ onPick(dir) }, Modifier.fillMaxWidth().padding(12.dp)) { Text("Pilih folder ini") } }
+      topBar = { TopAppBar(
+        title = { Text(if (dir == root) "Penyimpanan" else dir.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        navigationIcon = { IconButton({ if (dir == root) onCancel() else dir = dir.parentFile ?: root }) { Glyph(R.drawable.ic_back) } },
+        actions = { IconButton(onCancel) { Glyph(R.drawable.ic_close) } }) },
+      bottomBar = { Button({ onPick(dir) }, Modifier.fillMaxWidth().padding(12.dp)) { Glyph(R.drawable.ic_check); Spacer(Modifier.width(8.dp)); Text("Pilih folder ini") } }
     ) { pad ->
       LazyColumn(Modifier.padding(pad).fillMaxSize()) {
         items(dirs) { f ->
-          ListItem(headlineContent = { Text(f.name) }, leadingContent = { Text("📁") },
-            modifier = Modifier.clickable { dir = f })
+          val isGame = remember(f) { indexOf(f) != null }
+          Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clickable { dir = f },
+            shape = RoundedCornerShape(20.dp)) {
+            ListItem(
+              headlineContent = { Text(f.name) },
+              supportingContent = if (isGame) ({ Text("Game terdeteksi") }) else null,
+              leadingContent = {
+                Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.primaryContainer) {
+                  Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    Glyph(if (isGame) R.drawable.ic_game else R.drawable.ic_folder)
+                  }
+                }
+              },
+              colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer))
+          }
         }
       }
     }
   }
+
+  @Composable
+  private fun Glyph(id: Int, size: Int = 24) =
+    Icon(painterResource(id), null, Modifier.size(size.dp), tint = MaterialTheme.colorScheme.primary)
 
   private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
