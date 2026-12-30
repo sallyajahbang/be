@@ -1,5 +1,6 @@
 package com.sally.floatspace
 
+import android.animation.ValueAnimator
 import android.app.*
 import android.content.ComponentName
 import android.content.Intent
@@ -10,6 +11,7 @@ import android.graphics.SurfaceTexture
 import android.graphics.drawable.GradientDrawable
 import android.os.IBinder
 import android.view.*
+import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import rikka.shizuku.Shizuku
 import kotlin.math.abs
@@ -24,6 +26,9 @@ class FloatService : Service() {
     var w = 0
     var h = 0
     var bubble: View? = null
+    lateinit var box: View
+    var homeX = 0
+    var homeY = 0
   }
 
   private var shell: IShell? = null
@@ -87,29 +92,27 @@ class FloatService : Service() {
     // Aplikasi menyisakan ruang status bar walau layar virtual tidak punya: potong bagian itu.
     val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
     val statusBar = if (sbId > 0) resources.getDimensionPixelSize(sbId) * 0.65f else 0f
-    val levels = floatArrayOf(1f, 1.5f, 2f, 0f)
-    var level = 0
-    fun crop() = (statusBar * levels[level]).roundToInt()
+    val crop = statusBar.roundToInt()
 
     val view = TextureView(this)
     val frame = FrameLayout(this)
-    frame.addView(view, FrameLayout.LayoutParams(win.w, win.h + crop()))
+    frame.addView(view, FrameLayout.LayoutParams(win.w, win.h + crop))
     fun layout() {
       val v = view.layoutParams as FrameLayout.LayoutParams
-      v.width = win.w; v.height = win.h + crop(); v.topMargin = -crop()
+      v.width = win.w; v.height = win.h + crop; v.topMargin = -crop
       view.layoutParams = v
       frame.layoutParams?.let { it.width = win.w; it.height = win.h; frame.layoutParams = it }
     }
     /** Samakan ukuran layar virtual dengan ukuran jendela. */
     fun commit() {
-      view.surfaceTexture?.setDefaultBufferSize(win.w, win.h + crop())
-      if (win.displayId >= 0) safe { shell?.resize(win.displayId, win.w, win.h + crop(), dpi) }
+      view.surfaceTexture?.setDefaultBufferSize(win.w, win.h + crop)
+      if (win.displayId >= 0) safe { shell?.resize(win.displayId, win.w, win.h + crop, dpi) }
     }
 
     view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
       private var surface: Surface? = null
       override fun onSurfaceTextureAvailable(st: SurfaceTexture, sw: Int, sh: Int) = safe {
-        val vh = win.h + crop()
+        val vh = win.h + crop
         st.setDefaultBufferSize(win.w, vh)
         val s = Surface(st)
         surface = s
@@ -130,7 +133,7 @@ class FloatService : Service() {
     }
     view.setOnTouchListener { _, e -> safe { shell?.touch(win.displayId, e) }; true }
 
-    // Gagang bawah: usap atas = tutup, usap samping = back, tahan = pindah / bubble, ketuk 2x = potongan.
+    // Gagang bawah: usap atas = tutup, usap samping = back, tahan = pindah / bubble, tahan ke pojok kiri atas = bubble.
     val grip = FrameLayout(this)
     val pill = View(this)
     pill.background = GradientDrawable().apply { setColor(Color.LTGRAY); cornerRadius = dp(3).toFloat() }
@@ -138,18 +141,18 @@ class FloatService : Service() {
 
     val slop = ViewConfiguration.get(this).scaledTouchSlop
     var downX = 0f; var downY = 0f; var startX = 0; var startY = 0
-    var held = false; var moved = false; var lastTap = 0L
+    var held = false
     val hold = Runnable { held = true; grip.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
     grip.setOnTouchListener { _, e ->
       val dx = e.rawX - downX; val dy = e.rawY - downY
       when (e.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
           downX = e.rawX; downY = e.rawY; startX = lp.x; startY = lp.y
-          held = false; moved = false
+          held = false
           grip.postDelayed(hold, 300)
         }
         MotionEvent.ACTION_MOVE -> {
-          if (!held && hypot(dx, dy) > slop) { moved = true; grip.removeCallbacks(hold) }
+          if (!held && hypot(dx, dy) > slop) grip.removeCallbacks(hold)
           if (held) {
             lp.x = startX + dx.roundToInt(); lp.y = startY + dy.roundToInt()
             wm.updateViewLayout(win.root, lp)
@@ -161,10 +164,6 @@ class FloatService : Service() {
             if (e.rawX < m.widthPixels * 0.25f && e.rawY < m.heightPixels * 0.2f) minimize(win)
           } else if (-dy > dp(50) && -dy > abs(dx)) close(win)
           else if (abs(dx) > dp(50) && abs(dx) > abs(dy)) safe { shell?.back(win.displayId) }
-          else if (!moved) {
-            if (e.eventTime - lastTap < 350) { level = (level + 1) % levels.size; layout(); commit() }
-            lastTap = e.eventTime
-          }
         }
         MotionEvent.ACTION_CANCEL -> grip.removeCallbacks(hold)
       }
@@ -178,13 +177,19 @@ class FloatService : Service() {
     var sizeW = 0; var sizeH = 0; var sx = 0f; var sy = 0f
     corner.setOnTouchListener { _, e ->
       when (e.actionMasked) {
-        MotionEvent.ACTION_DOWN -> { sizeW = win.w; sizeH = win.h; sx = e.rawX; sy = e.rawY }
+        MotionEvent.ACTION_DOWN -> {
+          sizeW = win.w; sizeH = win.h; sx = e.rawX; sy = e.rawY
+          view.animate().alpha(0.75f).setDuration(120).start()
+        }
         MotionEvent.ACTION_MOVE -> {
           win.w = (sizeW + (e.rawX - sx).roundToInt()).coerceIn(dp(160), m.widthPixels)
           win.h = (sizeH + (e.rawY - sy).roundToInt()).coerceIn(dp(200), m.heightPixels - dp(80))
           layout()
         }
-        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> commit()
+        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+          commit()
+          view.animate().alpha(1f).setStartDelay(80).setDuration(220).withEndAction { view.animate().startDelay = 0 }.start()
+        }
       }
       true
     }
@@ -196,9 +201,15 @@ class FloatService : Service() {
     box.addView(frame, LinearLayout.LayoutParams(win.w, win.h))
     box.addView(grip, LinearLayout.LayoutParams(-1, dp(28)))
     layout()
-    win.root = box
+    val container = FrameLayout(this)
+    container.addView(box, FrameLayout.LayoutParams(-2, -2))
+    win.box = box
+    win.root = container
+    box.alpha = 0f; box.scaleX = 0.8f; box.scaleY = 0.8f
     windows[component] = win
-    wm.addView(box, lp)
+    wm.addView(container, lp)
+    box.post { box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240)
+      .setInterpolator(DecelerateInterpolator()).start() }
   }
 
   private fun dp(v: Int) = (v * resources.displayMetrics.density).roundToInt()
@@ -207,6 +218,23 @@ class FloatService : Service() {
     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
     PixelFormat.TRANSLUCENT).also { it.gravity = Gravity.TOP or Gravity.START }
+
+  /** Geser posisi jendela dengan animasi. */
+  private fun slide(win: Win, x: Int, y: Int) {
+    val fromX = win.lp.x; val fromY = win.lp.y
+    ValueAnimator.ofFloat(0f, 1f).apply {
+      duration = 240
+      interpolator = DecelerateInterpolator()
+      addUpdateListener {
+        if (!win.root.isAttachedToWindow) return@addUpdateListener
+        val t = it.animatedValue as Float
+        win.lp.x = fromX + ((x - fromX) * t).roundToInt()
+        win.lp.y = fromY + ((y - fromY) * t).roundToInt()
+        wm.updateViewLayout(win.root, win.lp)
+      }
+      start()
+    }
+  }
 
   private fun minimize(win: Win) {
     val icon = ImageView(this)
@@ -228,20 +256,37 @@ class FloatService : Service() {
       }
       true
     }
-    win.root.visibility = View.GONE
     win.bubble = icon
+    icon.alpha = 0f; icon.scaleX = 0.3f; icon.scaleY = 0.3f
     wm.addView(icon, lp)
+    win.homeX = win.lp.x; win.homeY = win.lp.y
+    val box = win.box
+    box.pivotX = 0f; box.pivotY = 0f
+    val target = dp(56).toFloat() / box.width.coerceAtLeast(1)
+    box.animate().scaleX(target).scaleY(target).alpha(0f).setDuration(240)
+      .withEndAction { if (win.bubble != null) win.root.visibility = View.GONE }.start()
+    slide(win, lp.x, lp.y)
+    icon.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(160).setDuration(160).start()
   }
 
   private fun restore(win: Win) {
-    win.bubble?.let { wm.removeView(it) }
+    val icon = win.bubble ?: return
     win.bubble = null
+    icon.animate().alpha(0f).scaleX(0.3f).scaleY(0.3f).setStartDelay(0).setDuration(140)
+      .withEndAction { wm.removeView(icon) }.start()
     win.root.visibility = View.VISIBLE
+    win.box.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(240).withEndAction(null).start()
+    slide(win, win.homeX, win.homeY)
   }
 
   private fun close(win: Win) {
-    windows.remove(win.component)
-    wm.removeView(win.root)
+    if (windows.remove(win.component) == null) return
+    win.box.animate().translationY(-dp(120).toFloat()).scaleX(0.85f).scaleY(0.85f).alpha(0f)
+      .setDuration(200).withEndAction { finishClose(win) }.start()
+  }
+
+  private fun finishClose(win: Win) {
+    if (win.root.isAttachedToWindow) wm.removeView(win.root)
     safe { shell?.release(win.displayId, win.component.substringBefore('/')) }
     if (windows.isEmpty()) stopSelf()
   }
