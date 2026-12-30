@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 
 class FloatService : Service() {
   private class Win(val component: String) {
-    lateinit var root: LinearLayout
+    lateinit var root: View
     lateinit var lp: WindowManager.LayoutParams
     var displayId = -1
     var w = 0
