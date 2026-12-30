@@ -26,7 +26,7 @@ class FloatService : Service() {
   private val wm by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
   private val args by lazy {
     Shizuku.UserServiceArgs(ComponentName(packageName, ShellService::class.java.name))
-      .daemon(false).processNameSuffix("shell").version(3)
+      .daemon(false).processNameSuffix("shell").version(4)
   }
   private val conn = object : ServiceConnection {
     override fun onServiceConnected(n: ComponentName, b: IBinder) {

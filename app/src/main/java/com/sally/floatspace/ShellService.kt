@@ -30,7 +30,23 @@ class ShellService(private val base: Context) : IShell.Stub() {
     val flags = 1 or 2 or 8 or (1 shl 6)
     val d = dm.createVirtualDisplay("FloatSpace-${System.nanoTime()}", w, h, dpi, surface, flags)
     displays[d.display.displayId] = d
+    modeError = forceFullscreen(d.display.displayId)
     return d.display.displayId
+  }
+
+  private var modeError = ""
+
+  /** Set windowing mode layar virtual ke fullscreen (1), supaya tidak ada caption freeform. */
+  private fun forceFullscreen(id: Int): String = try {
+    val binder = Class.forName("android.os.ServiceManager")
+      .getMethod("getService", String::class.java).invoke(null, "window")
+    val wm = Class.forName("android.view.IWindowManager\$Stub")
+      .getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)!!
+    val int = Int::class.javaPrimitiveType
+    wm.javaClass.getMethod("setWindowingMode", int, int).invoke(wm, id, 1)
+    ""
+  } catch (e: Exception) {
+    "Error set mode: ${e.cause ?: e}\n"
   }
 
   override fun setSurface(id: Int, surface: Surface?) { displays[id]?.surface = surface }
@@ -39,7 +55,7 @@ class ShellService(private val base: Context) : IShell.Stub() {
     if (id !in displays) return "display belum ada"
     val p = ProcessBuilder("am", "start", "-S", "--display", "$id", "--windowingMode", "1", "-n", component)
       .redirectErrorStream(true).start()
-    return p.inputStream.bufferedReader().readText()
+    return modeError + p.inputStream.bufferedReader().readText()
   }
 
   private fun inject(id: Int, e: InputEvent) {
