@@ -9,6 +9,15 @@ import java.io.File
 
 class GameActivity : Activity() {
   private lateinit var web: WebView
+  private lateinit var logView: TextView
+  private val errors = mutableListOf<String>()
+
+  private fun report(msg: String) = runOnUiThread {
+    if (msg.contains("favicon") || msg in errors) return@runOnUiThread
+    errors.add(msg)
+    logView.text = errors.takeLast(6).joinToString("\n")
+    logView.visibility = View.VISIBLE
+  }
 
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
@@ -28,7 +37,19 @@ class GameActivity : Activity() {
       // desktop UA makes MV ask for .ogg audio, which PC releases ship
       userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120 Safari/537.36"
     }
-    web.webChromeClient = WebChromeClient()
+    logView = TextView(this).apply {
+      setTextColor(-1); setBackgroundColor(0xCC000000.toInt()); textSize = 11f
+      visibility = View.GONE
+      setOnClickListener { visibility = View.GONE }
+    }
+    web.addJavascriptInterface(Saves(File(root, "save")), "RPGSave")
+    web.webChromeClient = object : WebChromeClient() {
+      override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+        if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR)
+          report(m.message() + " @ " + m.sourceId().substringAfterLast('/') + ":" + m.lineNumber())
+        return true
+      }
+    }
     web.webViewClient = object : WebViewClient() {
       // desktop UA turns MV/MZ stretch off, so force it on once the engine is ready
       override fun onPageFinished(v: WebView, url: String) = v.evaluateJavascript(
@@ -38,13 +59,20 @@ class GameActivity : Activity() {
       override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
         if (r.url.host != host) return null
         val f = find(root, r.url.path.orEmpty())
-          ?: return WebResourceResponse("text/plain", null, 404, "Not Found", emptyMap(), "".byteInputStream())
+          ?: run {
+            report("File tidak ada: " + r.url.path)
+            return WebResourceResponse("text/plain", null, 404, "Not Found", emptyMap(), "".byteInputStream())
+          }
         val ext = f.extension.lowercase()
         val mime = when (ext) {
           "js" -> "application/javascript"
           "json" -> "application/json"
           "wasm" -> "application/wasm"
           else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+        if (f.name.equals(html.name, true) && f.parentFile == root) {
+          val page = f.readText().replace("</body>", HOOK + "</body>")
+          return WebResourceResponse("text/html", "utf-8", page.byteInputStream())
         }
         return WebResourceResponse(mime, null, f.inputStream())
       }
@@ -70,6 +98,7 @@ class GameActivity : Activity() {
     key("▲", 38, Gravity.LEFT, 72, 128); key("▼", 40, Gravity.LEFT, 72, 16)
     key("OK", 90, Gravity.RIGHT, 24, 72); key("X", 27, Gravity.RIGHT, 88, 16)
     key("⇧", 16, Gravity.RIGHT, 88, 128)
+    ui.addView(logView, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
     setContentView(ui)
     web.loadUrl("https://$host/" + android.net.Uri.encode(html.name))
   }

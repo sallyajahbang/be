@@ -24,7 +24,7 @@ class MainActivity : ComponentActivity() {
     if (Build.VERSION.SDK_INT >= 30) {
       if (!Environment.isExternalStorageManager()) startActivity(
         Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
-    } else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE), 1)
+    } else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
     setContent { MaterialTheme(colorScheme = darkColorScheme()) { Browser() } }
   }
 
