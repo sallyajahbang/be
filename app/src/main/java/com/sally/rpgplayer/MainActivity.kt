@@ -19,7 +19,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -32,9 +35,28 @@ private fun indexOf(dir: File): File? =
   listOf("www/index.html", "index.html").map { File(dir, it) }.firstOrNull { it.isFile }
     ?: dir.listFiles()?.firstOrNull { it.extension.equals("html", true) }
 
-private fun iconOf(dir: File) = indexOf(dir)?.parentFile
-  ?.let { File(it, "icon/icon.png") }?.takeIf { it.isFile }
-  ?.let { BitmapFactory.decodeFile(it.path) }?.asImageBitmap()
+private fun jsonText(f: File, vararg keys: String): String? = runCatching {
+  var o = JSONObject(f.readText().removePrefix("\uFEFF"))
+  for (k in keys.dropLast(1)) o = o.getJSONObject(k)
+  o.optString(keys.last()).trim().ifBlank { null }
+}.getOrNull()
+
+private fun titleOf(dir: File): String {
+  val web = indexOf(dir)?.parentFile ?: dir
+  return jsonText(File(web, "data/System.json"), "gameTitle")
+    ?: jsonText(File(dir, "package.json"), "window", "title")
+    ?: if (dir.name == "www") dir.parentFile?.name.orEmpty() else dir.name
+}
+
+private fun iconOf(dir: File): ImageBitmap? {
+  val base = if (dir.name == "www") dir.parentFile ?: dir else dir
+  val exes = base.listFiles().orEmpty()
+    .filter { it.extension.equals("exe", true) && !it.name.startsWith("notification", true) }
+    .sortedBy { !it.name.equals("Game.exe", true) }
+  val bmp = exes.firstNotNullOfOrNull { exeIcon(it) }
+    ?: indexOf(dir)?.parentFile?.let { BitmapFactory.decodeFile(File(it, "icon/icon.png").path) }
+  return bmp?.asImageBitmap()
+}
 
 class MainActivity : ComponentActivity() {
   private val prefs by lazy { getSharedPreferences("library", MODE_PRIVATE) }
@@ -45,7 +67,7 @@ class MainActivity : ComponentActivity() {
       if (!Environment.isExternalStorageManager()) startActivity(
         Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
     } else requestPermissions(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
-    setContent { MaterialTheme(colorScheme = darkColorScheme()) { Surface { App() } } }
+    setContent { MaterialTheme(colorScheme = Pink) { Surface { App() } } }
   }
 
   // stored newest first
@@ -71,7 +93,7 @@ class MainActivity : ComponentActivity() {
     } else Library(games, { picking = true }, { removing = it })
 
     chosen?.let { dir ->
-      var name by remember(dir) { mutableStateOf(if (dir.name == "www") dir.parentFile?.name.orEmpty() else dir.name) }
+      var name by remember(dir) { mutableStateOf(titleOf(dir)) }
       AlertDialog(
         onDismissRequest = { chosen = null },
         title = { Text("Nama game") },
@@ -106,10 +128,11 @@ class MainActivity : ComponentActivity() {
         contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         items(games, key = { it.path }) { g ->
-          val icon = remember(g.path) { iconOf(File(g.path)) }
+          val icon by produceState<ImageBitmap?>(null, g.path) { value = withContext(Dispatchers.IO) { iconOf(File(g.path)) } }
           Card(Modifier.combinedClickable(onClick = { play(g) }, onLongClick = { onHold(g) })) {
             Box(Modifier.fillMaxWidth().aspectRatio(1f), contentAlignment = Alignment.Center) {
-              if (icon != null) Image(icon, g.name, Modifier.fillMaxSize().padding(12.dp))
+              val art = icon
+              if (art != null) Image(art, g.name, Modifier.fillMaxSize().padding(12.dp))
               else Text(g.name.take(1).uppercase(), style = MaterialTheme.typography.displayMedium)
             }
             Text(g.name, Modifier.padding(8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)

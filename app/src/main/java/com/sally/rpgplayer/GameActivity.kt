@@ -83,6 +83,11 @@ class GameActivity : Activity() {
     val d = resources.displayMetrics.density
     fun key(label: String, code: Int, gravity: Int, x: Int, y: Int) {
       val btn = Button(this).apply { text = label; alpha = 0.45f; isFocusable = false }
+      btn.background = android.graphics.drawable.GradientDrawable().apply {
+        setColor(0xFFE91E63.toInt()); cornerRadius = 16 * d
+      }
+      btn.setTextColor(-1)
+      btn.stateListAnimator = null
       btn.setOnTouchListener { _, e ->
         when (e.actionMasked) {
           MotionEvent.ACTION_DOWN -> send("keydown", code)
