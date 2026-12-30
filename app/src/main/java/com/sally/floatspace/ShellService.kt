@@ -82,6 +82,9 @@ class ShellService(private val base: Context) : IShell.Stub() {
     }
   }
 
-  @Synchronized override fun release(id: Int) { displays.remove(id)?.release() }
+  @Synchronized override fun release(id: Int, pkg: String) {
+    ProcessBuilder("am", "force-stop", pkg).start().waitFor()
+    displays.remove(id)?.release()
+  }
   override fun destroy() { displays.values.forEach { it.release() }; exitProcess(0) }
 }

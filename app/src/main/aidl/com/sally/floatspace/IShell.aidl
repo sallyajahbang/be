@@ -8,6 +8,6 @@ interface IShell {
   String launch(int id, String component) = 3;
   oneway void touch(int id, in MotionEvent e) = 4;
   oneway void back(int id) = 5;
-  void release(int id) = 6;
+  void release(int id, String pkg) = 6;
   void destroy() = 16777114;
 }
