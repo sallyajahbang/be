@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.SurfaceTexture
 import android.os.IBinder
 import android.view.*
 import android.widget.*
@@ -72,7 +73,8 @@ class FloatService : Service() {
     val h = (m.heightPixels * 0.45f).roundToInt()
     val lp = WindowManager.LayoutParams(-2, -2,
       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT)
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+        WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
     lp.gravity = Gravity.TOP or Gravity.START
     lp.x = 40 + windows.size % 5 * 60; lp.y = 120 + windows.size % 5 * 140
     win.lp = lp
@@ -80,20 +82,31 @@ class FloatService : Service() {
     // Aplikasi menyisakan ruang status bar walau layar virtual tidak punya: potong bagian itu.
     val sbId = resources.getIdentifier("status_bar_height", "dimen", "android")
     val crop = if (sbId > 0) (resources.getDimensionPixelSize(sbId) * 0.65f).roundToInt() else 0
-    val vh = h + crop
-    val view = SurfaceView(this)
-    view.holder.setFixedSize(w, vh)
-    view.holder.addCallback(object : SurfaceHolder.Callback {
-      override fun surfaceCreated(holder: SurfaceHolder) {}
-      override fun surfaceChanged(holder: SurfaceHolder, f: Int, sw: Int, sh: Int) = safe {
+    val vh = h + crop * 2
+    val view = TextureView(this)
+    view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+      private var surface: Surface? = null
+      override fun onSurfaceTextureAvailable(st: SurfaceTexture, sw: Int, sh: Int) = safe {
+        st.setDefaultBufferSize(w, vh)
+        val s = Surface(st)
+        surface = s
         if (win.displayId < 0) {
-          win.displayId = shell!!.create(holder.surface, w, vh, (m.densityDpi * 0.65f).roundToInt())
+          win.displayId = shell!!.create(s, w, vh, (m.densityDpi * 0.65f).roundToInt())
           val out = shell!!.launch(win.displayId, component)
           if (out.contains("Error") || out.contains("Exception")) toast(out)
-        } else shell!!.setSurface(win.displayId, holder.surface)
+        } else shell!!.setSurface(win.displayId, s)
       }
-      override fun surfaceDestroyed(holder: SurfaceHolder) = safe { shell?.setSurface(win.displayId, null) }
-    })
+      override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, sw: Int, sh: Int) {
+        st.setDefaultBufferSize(w, vh)
+      }
+      override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+      override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+        safe { shell?.setSurface(win.displayId, null) }
+        surface?.release()
+        surface = null
+        return true
+      }
+    }
     view.setOnTouchListener { _, e -> safe { shell?.touch(win.displayId, e) }; true }
 
     val bar = LinearLayout(this)
@@ -114,11 +127,16 @@ class FloatService : Service() {
     viewLp.topMargin = -crop
     frame.addView(view, viewLp)
 
-    button("⇕") {
-      viewLp.topMargin = if (viewLp.topMargin == 0) -crop else 0
-      frame.layoutParams.height = if (viewLp.topMargin == 0) vh else h
-      frame.requestLayout()
+    // Potongan atas: 1x, 1.5x, 2x, mati
+    var level = 0
+    val levels = floatArrayOf(1f, 1.5f, 2f, 0f)
+    fun applyCrop() {
+      val c = (crop * levels[level]).roundToInt()
+      viewLp.topMargin = -c
+      view.layoutParams = viewLp
+      frame.layoutParams?.let { it.height = vh - c; frame.layoutParams = it }
     }
+    button("⇕") { level = (level + 1) % levels.size; applyCrop() }
     button("‹") { safe { shell?.back(win.displayId) } }
     button("—") { frame.visibility = if (frame.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
     button("✕") { close(win) }
@@ -136,7 +154,7 @@ class FloatService : Service() {
     val box = LinearLayout(this)
     box.orientation = LinearLayout.VERTICAL
     box.addView(bar, LinearLayout.LayoutParams(w, -2))
-    box.addView(frame, LinearLayout.LayoutParams(w, h))
+    box.addView(frame, LinearLayout.LayoutParams(w, vh - crop))
     win.root = box
     windows[component] = win
     wm.addView(box, lp)
