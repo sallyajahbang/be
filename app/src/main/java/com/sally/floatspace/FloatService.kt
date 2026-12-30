@@ -5,6 +5,9 @@ import android.app.*
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
+import android.content.res.Configuration
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.Icon
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.SurfaceTexture
@@ -29,20 +32,24 @@ class FloatService : Service() {
     lateinit var box: View
     var homeX = 0
     var homeY = 0
+    var full = false
+    var refit: () -> Unit = {}
   }
 
   private var shell: IShell? = null
+  private var orientation = 0
   private var binding = false
   private val windows = LinkedHashMap<String, Win>()
   private val pending = LinkedHashSet<String>()
   private val wm by lazy { getSystemService(WINDOW_SERVICE) as WindowManager }
   private val args by lazy {
     Shizuku.UserServiceArgs(ComponentName(packageName, ShellService::class.java.name))
-      .daemon(false).processNameSuffix("shell").version(7)
+      .daemon(false).processNameSuffix("shell").version(8)
   }
   private val conn = object : ServiceConnection {
     override fun onServiceConnected(n: ComponentName, b: IBinder) {
       shell = IShell.Stub.asInterface(b)
+      safe { shell!!.prepare() }
       pending.forEach { open(it) }
       pending.clear()
     }
@@ -53,20 +60,92 @@ class FloatService : Service() {
 
   override fun onCreate() {
     super.onCreate()
+    orientation = resources.configuration.orientation
     getSystemService(NotificationManager::class.java).createNotificationChannel(
       NotificationChannel("float", "FloatSpace", NotificationManager.IMPORTANCE_LOW))
     startForeground(1, Notification.Builder(this, "float")
       .setSmallIcon(android.R.drawable.ic_menu_view)
-      .setContentTitle("FloatSpace aktif").build())
+      .setContentTitle("FloatSpace aktif")
+      .addAction(Notification.Action.Builder(null as Icon?, "Matikan", PendingIntent.getService(this, 0,
+        Intent(this, FloatService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)).build())
+      .build())
   }
 
   override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
-    val component = i?.getStringExtra("component") ?: return START_NOT_STICKY
+    if (i?.action == "stop") { stopSelf(); return START_NOT_STICKY }
+    if (handle == null) addHandle()
+    i?.getStringExtra("component")?.let { request(it) }
+    return START_NOT_STICKY
+  }
+
+  private fun request(component: String) {
     if (shell != null) open(component) else {
       pending.add(component)
-      if (!binding) { binding = true; Shizuku.bindUserService(args, conn) }
+      bind()
     }
-    return START_NOT_STICKY
+  }
+
+  private fun bind() {
+    if (!binding) { binding = true; Shizuku.bindUserService(args, conn) }
+  }
+
+  private var handle: View? = null
+  private var panel: View? = null
+
+  /** Gagang di tepi kanan: ketuk untuk buka sidebar. */
+  private fun addHandle() {
+    val v = View(this)
+    v.background = GradientDrawable().apply { setColor(0xCC8B7CF6.toInt()); cornerRadius = dp(4).toFloat() }
+    val lp = overlay(dp(8), dp(72))
+    lp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    v.setOnClickListener { showPanel() }
+    handle = v
+    wm.addView(v, lp)
+    bind()
+  }
+
+  private fun showPanel() {
+    hidePanel()
+    val col = LinearLayout(this)
+    col.orientation = LinearLayout.VERTICAL
+    col.setPadding(dp(10), dp(10), dp(10), dp(10))
+    fun item(icon: Drawable, click: () -> Unit) {
+      val v = ImageView(this)
+      v.setImageDrawable(icon)
+      v.setPadding(dp(4), dp(8), dp(4), dp(8))
+      v.setOnClickListener { hidePanel(); click() }
+      col.addView(v, LinearLayout.LayoutParams(dp(52), dp(60)))
+    }
+    getSharedPreferences("cfg", MODE_PRIVATE).getStringSet("side", emptySet())!!.sorted().forEach { c ->
+      safe { item(packageManager.getActivityIcon(ComponentName.unflattenFromString(c)!!)) { request(c) } }
+    }
+    item(getDrawable(android.R.drawable.ic_input_add)!!) {
+      startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+    val scroll = ScrollView(this)
+    scroll.background = GradientDrawable().apply { setColor(0xF2111116.toInt()); cornerRadius = dp(20).toFloat() }
+    scroll.addView(col)
+    scroll.setOnTouchListener { _, e -> if (e.actionMasked == MotionEvent.ACTION_OUTSIDE) hidePanel(); false }
+    val lp = overlay(-2, -2)
+    lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+    lp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+    lp.x = dp(10)
+    panel = scroll
+    wm.addView(scroll, lp)
+    scroll.translationX = dp(80).toFloat()
+    scroll.animate().translationX(0f).setDuration(200).start()
+  }
+
+  private fun hidePanel() {
+    panel?.let { wm.removeView(it) }
+    panel = null
+  }
+
+  override fun onConfigurationChanged(c: Configuration) {
+    super.onConfigurationChanged(c)
+    val turned = c.orientation != orientation
+    orientation = c.orientation
+    if (turned) windows.values.forEach { it.refit() }
   }
 
   private fun safe(block: () -> Unit) {
@@ -107,6 +186,36 @@ class FloatService : Service() {
     fun commit() {
       view.surfaceTexture?.setDefaultBufferSize(win.w, win.h + crop)
       if (win.displayId >= 0) safe { shell?.resize(win.displayId, win.w, win.h + crop, dpi) }
+    }
+
+    var oldW = 0; var oldH = 0; var oldX = 0; var oldY = 0
+    fun fitFull() {
+      val d = resources.displayMetrics
+      win.w = d.widthPixels
+      win.h = d.heightPixels - (statusBar / 0.65f).roundToInt() - dp(28)
+      lp.x = 0; lp.y = 0
+    }
+    fun applySize() {
+      layout()
+      wm.updateViewLayout(win.root, lp)
+      commit()
+    }
+    fun toggleFull() {
+      win.full = !win.full
+      if (win.full) {
+        oldW = win.w; oldH = win.h; oldX = lp.x; oldY = lp.y
+        fitFull()
+      } else { win.w = oldW; win.h = oldH; lp.x = oldX; lp.y = oldY }
+      applySize()
+    }
+    win.refit = {
+      val d = resources.displayMetrics
+      val w = win.w
+      win.w = win.h.coerceAtMost(d.widthPixels)
+      win.h = w.coerceAtMost(d.heightPixels - dp(80))
+      val ow = oldW; oldW = oldH; oldH = ow
+      if (win.full) fitFull()
+      applySize()
     }
 
     view.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -163,6 +272,7 @@ class FloatService : Service() {
           if (held) {
             if (e.rawX < m.widthPixels * 0.25f && e.rawY < m.heightPixels * 0.2f) minimize(win)
           } else if (-dy > dp(50) && -dy > abs(dx)) close(win)
+          else if (dy > dp(30) && dy > abs(dx)) toggleFull()
           else if (abs(dx) > dp(50) && abs(dx) > abs(dy)) safe { shell?.back(win.displayId) }
         }
         MotionEvent.ACTION_CANCEL -> grip.removeCallbacks(hold)
@@ -196,7 +306,7 @@ class FloatService : Service() {
 
     val box = LinearLayout(this)
     box.orientation = LinearLayout.VERTICAL
-    box.background = GradientDrawable().apply { setColor(Color.rgb(32, 32, 36)); cornerRadius = dp(16).toFloat() }
+    box.background = GradientDrawable().apply { setColor(Color.rgb(17, 17, 22)); cornerRadius = dp(16).toFloat() }
     box.clipToOutline = true
     box.addView(frame, LinearLayout.LayoutParams(win.w, win.h))
     box.addView(grip, LinearLayout.LayoutParams(-1, dp(28)))
@@ -288,12 +398,13 @@ class FloatService : Service() {
   private fun finishClose(win: Win) {
     if (win.root.isAttachedToWindow) wm.removeView(win.root)
     safe { shell?.release(win.displayId, win.component.substringBefore('/')) }
-    if (windows.isEmpty()) stopSelf()
   }
 
   override fun onDestroy() {
     windows.values.forEach { w -> wm.removeView(w.root); w.bubble?.let { wm.removeView(it) } }
     windows.clear()
+    hidePanel()
+    handle?.let { wm.removeView(it) }
     if (binding) try { Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
     super.onDestroy()
   }
