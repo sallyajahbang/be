@@ -1,0 +1,90 @@
+package com.sally.rpgplayer
+
+import android.app.Activity
+import android.os.Bundle
+import android.view.*
+import android.webkit.*
+import android.widget.*
+import java.io.File
+
+class GameActivity : Activity() {
+  private lateinit var web: WebView
+
+  override fun onCreate(b: Bundle?) {
+    super.onCreate(b)
+    val html = File(intent.getStringExtra("html") ?: return finish())
+    val root = html.parentFile!!.canonicalFile
+    // one origin per game, so saves (localStorage) never collide
+    val host = "g" + Integer.toHexString(root.path.hashCode()) + ".game.local"
+    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    @Suppress("DEPRECATION")
+    window.decorView.systemUiVisibility = 0x1706 // immersive fullscreen
+
+    web = WebView(this)
+    web.settings.apply {
+      javaScriptEnabled = true
+      domStorageEnabled = true
+      mediaPlaybackRequiresUserGesture = false
+      // desktop UA makes MV ask for .ogg audio, which PC releases ship
+      userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120 Safari/537.36"
+    }
+    web.webChromeClient = WebChromeClient()
+    web.webViewClient = object : WebViewClient() {
+      override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+        if (r.url.host != host) return null
+        val f = find(root, r.url.path.orEmpty())
+          ?: return WebResourceResponse("text/plain", null, 404, "Not Found", emptyMap(), "".byteInputStream())
+        val ext = f.extension.lowercase()
+        val mime = when (ext) {
+          "js" -> "application/javascript"
+          "json" -> "application/json"
+          "wasm" -> "application/wasm"
+          else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+        return WebResourceResponse(mime, null, f.inputStream())
+      }
+    }
+
+    val ui = FrameLayout(this)
+    ui.addView(web)
+    val d = resources.displayMetrics.density
+    fun key(label: String, code: Int, gravity: Int, x: Int, y: Int) {
+      val btn = Button(this).apply { text = label; alpha = 0.45f; isFocusable = false }
+      btn.setOnTouchListener { _, e ->
+        when (e.actionMasked) {
+          MotionEvent.ACTION_DOWN -> send("keydown", code)
+          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> send("keyup", code)
+        }
+        true
+      }
+      val lp = FrameLayout.LayoutParams((56 * d).toInt(), (56 * d).toInt(), gravity or Gravity.BOTTOM)
+      lp.setMargins((x * d).toInt(), 0, (x * d).toInt(), (y * d).toInt())
+      ui.addView(btn, lp)
+    }
+    key("◀", 37, Gravity.LEFT, 16, 72); key("▶", 39, Gravity.LEFT, 128, 72)
+    key("▲", 38, Gravity.LEFT, 72, 128); key("▼", 40, Gravity.LEFT, 72, 16)
+    key("OK", 90, Gravity.RIGHT, 24, 72); key("X", 27, Gravity.RIGHT, 88, 16)
+    key("⇧", 16, Gravity.RIGHT, 88, 128)
+    setContentView(ui)
+    web.loadUrl("https://$host/" + android.net.Uri.encode(html.name))
+  }
+
+  private fun send(type: String, code: Int) = web.evaluateJavascript(
+    "(function(){var e=new KeyboardEvent('$type',{bubbles:true});" +
+    "Object.defineProperty(e,'keyCode',{get:function(){return $code}});document.dispatchEvent(e)})()", null)
+
+  // Windows games often mismatch filename case, so match case-insensitively
+  private fun find(root: File, path: String): File? {
+    var f = root
+    for (part in path.split('/').filter { it.isNotEmpty() }) {
+      if (part == "..") return null
+      val exact = File(f, part)
+      f = if (exact.exists()) exact else f.listFiles()?.firstOrNull { it.name.equals(part, true) } ?: return null
+    }
+    return f.takeIf { it.isFile }
+  }
+
+  override fun onPause() { super.onPause(); web.onPause() }
+  override fun onResume() { super.onResume(); web.onResume() }
+  override fun onDestroy() { web.destroy(); super.onDestroy() }
+}
