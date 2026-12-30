@@ -1,11 +1,13 @@
 package com.sally.macro
 
 import android.app.*
+import android.content.pm.PackageManager
 import android.content.*
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.os.*
 import android.view.*
 import android.widget.*
@@ -13,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class OverlayService : Service() {
     private lateinit var wm: WindowManager
@@ -35,7 +38,7 @@ class OverlayService : Service() {
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, MacroService::class.java.name))
-            .daemon(false).processNameSuffix("macro").version(3)
+            .daemon(false).processNameSuffix("macro").version(4)
     }
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b) }
@@ -54,6 +57,40 @@ class OverlayService : Service() {
         }
     }
 
+    private var lastRot = 0
+
+    // tombol power = jalan keluar darurat kalau layar sentuh tidak merespons
+    private val screenOff = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (active) { setActive(false); draw() }
+        }
+    }
+
+    private val rotation = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            val rot = wm.defaultDisplay.rotation
+            if (id != Display.DEFAULT_DISPLAY || rot == lastRot) return
+            lastRot = rot
+            closePopup()
+            // posisi penanda tidak berlaku lagi, buang tanpa disimpan
+            markers.forEach { wm.removeView(it.view) }
+            markers.clear(); editing = false
+            if (active) setActive(rot == Surface.ROTATION_90 || rot == Surface.ROTATION_270)
+            draw()
+        }
+    }
+
+    private fun bind() {
+        try {
+            if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED)
+                Shizuku.bindUserService(args, conn)
+        } catch (e: Exception) { toast("Gagal menyambung Shizuku") }
+    }
+
+    override fun onStartCommand(i: Intent?, flags: Int, startId: Int) = START_NOT_STICKY
+
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -66,7 +103,10 @@ class OverlayService : Service() {
         prefs = getSharedPreferences("cfg", MODE_PRIVATE)
         presets = JSONArray(prefs.getString("presets", "[]"))
         if (presets.length() == 0) addPreset()
-        Shizuku.bindUserService(args, conn)
+        bind()
+        lastRot = wm.defaultDisplay.rotation
+        getSystemService(DisplayManager::class.java).registerDisplayListener(rotation, ui)
+        registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         panelLp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
         panelLp.y = 100
@@ -78,10 +118,25 @@ class OverlayService : Service() {
         .put("tx", 0.85).put("ty", 0.65).put("px", 0.65).put("py", 0.35)
 
     private fun addPreset() {
-        presets.put(JSONObject().put("sx", 0.4 + presets.length() * 0.1).put("sy", 0.9)
+        val (x, y) = freeSpot(-1)
+        presets.put(JSONObject().put("sx", x).put("sy", y)
             .put("t", JSONArray().put(newTrigger())))
         save()
     }
+
+    // zona ganti senjata tidak boleh bertumpuk dengan preset lain
+    private fun overlaps(x: Double, y: Double, skip: Int): Boolean {
+        val s = screen()
+        val aspect = maxOf(s.x, s.y).toDouble() / minOf(s.x, s.y)
+        return (0 until presets.length()).any {
+            val p = presets.getJSONObject(it)
+            it != skip && hypot((x - p.getDouble("sx")) * aspect, y - p.getDouble("sy")) < 0.16
+        }
+    }
+
+    private fun freeSpot(skip: Int): Pair<Double, Double> =
+        listOf(0.9, 0.72, 0.54).flatMap { y -> listOf(0.4, 0.5, 0.6, 0.7, 0.3).map { it to y } }
+            .first { !overlaps(it.first, it.second, skip) }
 
     private fun save() = prefs.edit().putString("presets", presets.toString()).apply()
 
@@ -146,7 +201,14 @@ class OverlayService : Service() {
             m.obj.put(m.ky, ((m.lp.y + m.lp.height / 2.0) / s.y).coerceIn(0.0, 1.0))
             wm.removeView(m.view)
         }
-        markers.clear(); editing = false; save()
+        markers.clear(); editing = false
+        val p = presets.getJSONObject(cur)
+        if (overlaps(p.getDouble("sx"), p.getDouble("sy"), cur)) {
+            val (x, y) = freeSpot(cur)
+            p.put("sx", x).put("sy", y)
+            toast("Zona SENJATA ${cur + 1} bertumpuk, dipindahkan")
+        }
+        save()
     }
 
     private fun closePopup() { popup?.let { wm.removeView(it) }; popup = null }
@@ -209,7 +271,7 @@ class OverlayService : Service() {
 
     private fun setActive(on: Boolean) {
         if (!Shizuku.pingBinder()) return toast("Server Shizuku mati, jalankan lagi")
-        val m = macro ?: run { Shizuku.bindUserService(args, conn); return toast("Menyambung ulang, tekan lagi") }
+        val m = macro ?: run { bind(); return toast("Menyambung ulang, tekan lagi") }
         try {
             if (!on) { active = false; m.stop(); return }
             val rot = wm.defaultDisplay.rotation
@@ -267,6 +329,8 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         ui.removeCallbacks(watch)
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotation)
+        unregisterReceiver(screenOff)
         try { macro?.stop(); Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
         closePopup()
         markers.forEach { wm.removeView(it.view) }

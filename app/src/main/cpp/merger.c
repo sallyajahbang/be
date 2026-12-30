@@ -77,10 +77,26 @@ static double sw_x[4], sw_y[4], aspect;
 static struct trig tr[16];
 
 static int near(double x, double y, double a, double b) { return hypot((x - a) * aspect, y - b) < 0.08; }
+// tekanan/ukuran sentuh: tanpa ini tekanan 0 dianggap hover
+static const int contact[] = {ABS_MT_PRESSURE, ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR};
+static int contact_val[3], next_id;
+static void read_contact(void) {
+    unsigned char abs[ABS_CNT / 8 + 1] = {0};
+    ioctl(in, EVIOCGBIT(EV_ABS, sizeof abs), abs);
+    for (int i = 0; i < 3; i++) {
+        struct input_absinfo a;
+        if (!BIT_ON(abs, contact[i]) || ioctl(in, EVIOCGABS(contact[i]), &a) < 0) continue;
+        contact_val[i] = a.minimum + (a.maximum - a.minimum) / 8;
+        if (contact_val[i] < 1) contact_val[i] = 1;
+    }
+}
 static void vmove(int slot, double lx, double ly, int id) {
     int x, y; to_raw(lx, ly, &x, &y);
     emit(EV_ABS, ABS_MT_SLOT, slot);
-    if (id) emit(EV_ABS, ABS_MT_TRACKING_ID, id);
+    if (id) {
+        emit(EV_ABS, ABS_MT_TRACKING_ID, id);
+        for (int i = 0; i < 3; i++) if (contact_val[i]) emit(EV_ABS, contact[i], contact_val[i]);
+    }
     emit(EV_ABS, ABS_MT_POSITION_X, x);
     emit(EV_ABS, ABS_MT_POSITION_Y, y);
 }
@@ -112,9 +128,19 @@ int main(int argc, char **argv) {
     maxx = ax.maximum; maxy = ay.maximum;
     int top = as.maximum < 31 ? as.maximum : 31;
 
+    read_contact();
     make_virtual();
     sleep(1);
+    // tunggu semua jari diangkat supaya tidak ada sentuhan nyangkut
+    unsigned char state[KEY_CNT / 8 + 1] = {0};
+    while (ioctl(in, EVIOCGKEY(sizeof state), state) >= 0 && BIT_ON(state, BTN_TOUCH)) usleep(50000);
     if (ioctl(in, EVIOCGRAB, 1) < 0) die("grab gagal");
+    struct pollfd old = {in, POLLIN, 0};
+    struct input_event skip;
+    while (poll(&old, 1, 0) > 0 && read(in, &skip, sizeof skip) == sizeof skip) {}
+    ioctl(in, EVIOCGABS(ABS_MT_SLOT), &as);
+    emit(EV_ABS, ABS_MT_SLOT, as.value);
+    emit(EV_SYN, SYN_REPORT, 0);
     puts("jalan 1"); fflush(stdout);
 
     int slot = as.value, n = 0, preset = 0;
@@ -161,15 +187,19 @@ int main(int argc, char **argv) {
             if (g->preset == preset)
                 for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty)) on = 1;
             // mode 0 = geser, 1 = rapid fire
+            double half = 0.5 / (4 + g->val * 16);
+            // jadwal berbasis waktu sebelumnya agar kecepatan rata-rata sesuai label
+            double base = t - g->next > half ? t : g->next;
             if (on && !g->down && t >= g->next) {
-                g->cur = g->py; g->down = 1; g->next = t + 0.5 / (4 + g->val * 16);
-                vmove(v, g->px, g->py, 30000 + g->finger); wrote = 1;
+                g->cur = g->py; g->down = 1; g->next = base + half;
+                next_id = next_id % 30000 + 1;
+                vmove(v, g->px, g->py, 30000 + next_id); wrote = 1;
             } else if (g->down && (!on || (g->mode == 1 ? t >= g->next
                        : g->cur - g->py > 0.25 || g->cur > 0.97))) {
                 emit(EV_ABS, ABS_MT_SLOT, v);
                 emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
                 g->down = 0; wrote = 1;
-                g->next = t + (g->mode == 1 ? 0.5 / (4 + g->val * 16) : 0.02);
+                g->next = g->mode == 1 ? base + half : t + 0.02;
             } else if (g->down && g->mode == 0) {
                 g->cur += (0.1 + g->val * 1.5) * dt;
                 vmove(v, g->px, g->cur, 0); wrote = 1;
