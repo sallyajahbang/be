@@ -88,18 +88,20 @@ int main(int argc, char **argv) {
     int vslot = as.maximum < 31 ? as.maximum : 31;
 
     make_virtual();
-    sleep(2); // tunggu jari terangkat sebelum grab
+    sleep(1); // tunggu jari terangkat sebelum grab
     if (ioctl(in, EVIOCGRAB, 1) < 0) die("grab gagal");
     puts("jalan"); fflush(stdout);
 
     int slot = as.value, n = 0, trig = -1, down = 0;
     int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0};
     struct input_event frame[256];
-    double start = now(), last = start, cur = py, wait = 0;
-    struct pollfd pf = {in, POLLIN, 0};
+    double last = now(), cur = py, wait = 0;
+    struct pollfd pf[2] = {{in, POLLIN, 0}, {0, POLLIN, 0}}; // fd 0 putus = app mati
 
-    while (now() - start < 60) { // pengaman: lepas otomatis
-        if (poll(&pf, 1, 8) > 0) {
+    for (;;) {
+        int r = poll(pf, 2, 8);
+        if (r > 0 && pf[1].revents) break;
+        if (r > 0 && pf[0].revents) {
             struct input_event e;
             if (read(in, &e, sizeof e) != sizeof e) break;
             if (e.type == EV_ABS && e.code == ABS_MT_SLOT) slot = e.value & 31;
