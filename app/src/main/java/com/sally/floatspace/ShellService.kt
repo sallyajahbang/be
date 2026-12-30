@@ -14,7 +14,7 @@ class ShellService(private val base: Context) : IShell.Stub() {
 
   private class ShellContext(c: Context) : ContextWrapper(c) {
     override fun getPackageName() = "com.android.shell"
-    fun getOpPackageName() = "com.android.shell"
+    override fun getOpPackageName() = "com.android.shell"
   }
 
   private val input by lazy {
