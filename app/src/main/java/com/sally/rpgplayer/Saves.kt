@@ -18,7 +18,17 @@ class Saves(private val dir: File) {
   }.isSuccess
 }
 
-const val HOOK = """<script>window.addEventListener('load',function(){
+const val HOOK = """<script>window.addEventListener('unhandledrejection',function(e){console.error('Promise: '+(e.reason&&e.reason.stack||e.reason))});
+window.addEventListener('load',function(){if(window.SceneManager)SceneManager.isGameActive=function(){return true}});
+setTimeout(function(){
+var M=window.SceneManager,s=M&&M._scene,D=window.DataManager,n=s&&s.constructor.name;
+if(n&&n!=='Scene_Boot')return;
+function q(f){try{return f()}catch(e){return 'x'}}
+console.error('Status: scene='+n+' db='+q(function(){return D.isDatabaseLoaded()})+
+' global='+q(function(){return !!D.isGlobalInfoLoaded()})+' config='+q(function(){return !!ConfigManager.isLoaded()})+
+' storage='+q(function(){return StorageManager.forageKeysUpdated()})+
+' font='+q(function(){return FontManager.isReady()})+' gambar='+q(function(){return ImageManager.isReady()}));
+},10000);</script><script>window.addEventListener('load',function(){
 var S=window.StorageManager,F=window.RPGSave;if(!S||!F)return;
 S.isLocalMode=function(){return true};
 function put(n,d){if(!F.write(n,d))throw new Error('Gagal menulis '+n)}

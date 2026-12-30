@@ -13,7 +13,7 @@ class GameActivity : Activity() {
   private val errors = mutableListOf<String>()
 
   private fun report(msg: String) = runOnUiThread {
-    if (msg.contains("favicon") || msg in errors) return@runOnUiThread
+    if (msg.contains("favicon") || msg.contains("unload is not allowed") || msg in errors) return@runOnUiThread
     errors.add(msg)
     logView.text = errors.takeLast(6).joinToString("\n")
     logView.visibility = View.VISIBLE
@@ -100,6 +100,7 @@ class GameActivity : Activity() {
     key("⇧", 16, Gravity.RIGHT, 88, 128)
     ui.addView(logView, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
     setContentView(ui)
+    web.requestFocus()
     web.loadUrl("https://$host/" + android.net.Uri.encode(html.name))
   }
 
