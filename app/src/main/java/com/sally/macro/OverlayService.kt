@@ -3,6 +3,14 @@ package com.sally.macro
 import android.app.*
 import android.content.pm.PackageManager
 import android.content.*
+import android.content.res.ColorStateList
+import android.view.ContextThemeWrapper
+import com.google.android.material.R as M
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.color.MaterialColors
+import com.google.android.material.slider.LabelFormatter
+import com.google.android.material.slider.Slider
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Point
@@ -18,10 +26,15 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 class OverlayService : Service() {
-    private val GREY = 0xE62B2F36.toInt()
-    private val BLUE = 0xFF1E66D0.toInt()
-    private val GREEN = 0xFF2E7D32.toInt()
-    private val RED = 0xFFB3261E.toInt()
+    private val ui3 by lazy {
+        DynamicColors.wrapContextIfAvailable(ContextThemeWrapper(this, R.style.Theme_Sally))
+    }
+    private fun attr(a: Int) = MaterialColors.getColor(ui3, a, Color.DKGRAY)
+    private val GREY by lazy { attr(M.attr.colorSurfaceContainerHigh) }
+    private val BLUE by lazy { attr(M.attr.colorPrimaryContainer) }
+    private val GREEN by lazy { BLUE }
+    private val RED by lazy { attr(M.attr.colorErrorContainer) }
+    private val FG by lazy { attr(M.attr.colorOnSurface) }
     private lateinit var wm: WindowManager
     private lateinit var prefs: SharedPreferences
     private var macro: IMacro? = null
@@ -42,7 +55,7 @@ class OverlayService : Service() {
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, MacroService::class.java.name))
-            .daemon(false).processNameSuffix("macro").version(4)
+            .daemon(false).processNameSuffix("macro").version(5)
     }
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b) }
@@ -55,7 +68,7 @@ class OverlayService : Service() {
             if (!active) return
             val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service mati"
             if (st.startsWith("jalan")) {
-                (panel.getChildAt(0) as? TextView)?.text = "● Senjata " + st.substringAfter(' ')
+                (panel.getChildAt(0) as? TextView)?.text = "Senjata " + st.substringAfter(' ')
             } else if (st != "mulai") { active = false; draw(); toast("Gagal: $st"); return }
             ui.postDelayed(this, 500)
         }
@@ -105,7 +118,7 @@ class OverlayService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("p", "Panel", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "p").setContentTitle("Sally Macro aktif")
-            .setSmallIcon(android.R.drawable.ic_menu_edit)
+            .setSmallIcon(R.drawable.ic_app)
             .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Tutup panel",
                 PendingIntent.getService(this, 0, Intent(this, OverlayService::class.java).setAction("stop"),
                     PendingIntent.FLAG_IMMUTABLE)).build())
@@ -231,15 +244,16 @@ class OverlayService : Service() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private fun chip(label: String, color: Int = GREY, action: () -> Unit) = TextView(this).apply {
-        text = label; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-        setPadding(dp(14), dp(10), dp(14), dp(10))
-        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(color) }
-        setOnClickListener { action() }
-    }
+    private fun chip(label: String, color: Int = GREY, icon: Int = 0, action: () -> Unit) =
+        MaterialButton(ui3).apply {
+            text = label; setTextColor(FG); backgroundTintList = ColorStateList.valueOf(color)
+            if (icon != 0) { setIconResource(icon); iconTint = ColorStateList.valueOf(FG) }
+            setPadding(dp(12), 0, dp(12), 0)
+            setOnClickListener { action() }
+        }
 
-    private fun note(t: String, size: Float = 13f) = TextView(this).apply {
-        text = t; textSize = size; setTextColor(Color.WHITE); setPadding(0, dp(8), 0, dp(4))
+    private fun note(t: String, size: Float = 13f) = TextView(ui3).apply {
+        text = t; textSize = size; setTextColor(FG); setPadding(dp(4), dp(8), dp(4), dp(4))
     }
 
     private fun row(to: LinearLayout, vararg views: View) {
@@ -254,7 +268,7 @@ class OverlayService : Service() {
         val tabs = (0 until presets.length()).map { i ->
             chip("Senjata ${i + 1}", if (i == cur) BLUE else GREY) { cur = i; showPopup() }
         }.toMutableList<View>()
-        if (presets.length() < 4) tabs.add(chip("+ Baru") { addPreset(); cur = presets.length() - 1; showPopup() })
+        if (presets.length() < 4) tabs.add(chip("Baru", icon = R.drawable.ic_add) { addPreset(); cur = presets.length() - 1; showPopup() })
         row(box, *tabs.toTypedArray())
 
         val t = presets.getJSONObject(cur).getJSONArray("t")
@@ -266,7 +280,7 @@ class OverlayService : Service() {
             fun mode(m: Int) { g.put("mode", m); save(); showPopup() }
             row(box, chip("Tarik turun", if (rapid) GREY else BLUE) { mode(0) },
                 chip("Tembak beruntun", if (rapid) BLUE else GREY) { mode(1) },
-                chip("Hapus") { t.remove(i); save(); showPopup() })
+                chip("Hapus", icon = R.drawable.ic_delete) { t.remove(i); save(); showPopup() })
             val label = note("")
             fun show(v: Int) {
                 label.text = if (rapid) "Kecepatan: ${4 + v * 16 / 100} tembakan/detik"
@@ -274,20 +288,17 @@ class OverlayService : Service() {
             }
             show(g.getInt("val"))
             box.addView(label)
-            box.addView(SeekBar(this).apply {
-                max = 100; progress = g.getInt("val")
-                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(b: SeekBar, v: Int, u: Boolean) { g.put("val", v); show(v) }
-                    override fun onStartTrackingTouch(b: SeekBar) {}
-                    override fun onStopTrackingTouch(b: SeekBar) { save() }
-                })
+            box.addView(Slider(ui3).apply {
+                valueFrom = 0f; valueTo = 100f; stepSize = 1f; value = g.getInt("val").toFloat()
+                labelBehavior = LabelFormatter.LABEL_GONE
+                addOnChangeListener { _, v, _ -> g.put("val", v.toInt()); show(v.toInt()); save() }
             })
         }
-        if (t.length() < 4) row(box, chip("+ Tambah tombol") { t.put(newTrigger()); save(); showPopup() })
+        if (t.length() < 4) row(box, chip("Tambah tombol", icon = R.drawable.ic_add) { t.put(newTrigger()); save(); showPopup() })
         if (presets.length() > 1) {
             var sure = false
-            lateinit var del: TextView
-            del = chip("Hapus senjata ${cur + 1}", RED) {
+            lateinit var del: MaterialButton
+            del = chip("Hapus senjata ${cur + 1}", RED, R.drawable.ic_delete) {
                 if (sure) { presets.remove(cur); cur = 0; save(); showPopup() }
                 else { sure = true; del.text = "Ketuk lagi untuk menghapus" }
             }
@@ -296,11 +307,11 @@ class OverlayService : Service() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(0xF2181A1F.toInt()) }
+            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(attr(M.attr.colorSurfaceContainer)) }
         }
         root.addView(ScrollView(this).apply { addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
         row(root, chip("Atur posisi") { closePopup(); showMarkers(); draw() },
-            chip("Selesai", BLUE) { closePopup() })
+            chip("Selesai", BLUE, R.drawable.ic_check) { closePopup() })
 
         val s = screen()
         val lp = params((s.x * 0.6f).toInt(), (s.y * 0.9f).toInt())
@@ -342,22 +353,24 @@ class OverlayService : Service() {
     private fun draw() {
         panel.removeAllViews()
         fun item(v: View) = panel.addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
-        val head = chip(if (active) "● ON" else "☰ Macro", if (active) RED else GREY) {}
+        val head = chip(if (active) "Aktif" else "Macro", if (active) RED else GREY,
+            if (active) R.drawable.ic_bolt else R.drawable.ic_menu) {}
         item(head)
         drag(head, panelLp, panel, { true }) { open = !open; draw() }
         if (editing) {
             item(note("Geser tiap lingkaran ke\ntempatnya di layar game").apply { setBackgroundColor(GREY) })
-            item(chip("Simpan", GREEN) { savePositions(); draw(); showPopup() })
-            item(chip("Batal") { discardMarkers(); draw(); showPopup() })
+            item(chip("Simpan", GREEN, R.drawable.ic_check) { savePositions(); draw(); showPopup() })
+            item(chip("Batal", icon = R.drawable.ic_close) { discardMarkers(); draw(); showPopup() })
         } else if (open) {
-            item(chip(if (active) "■ Matikan" else "▶ Aktifkan", if (active) RED else GREEN) {
+            item(chip(if (active) "Matikan" else "Aktifkan", if (active) RED else GREEN,
+                if (active) R.drawable.ic_stop else R.drawable.ic_play) {
                 closePopup(); setActive(!active); if (active) open = false; draw()
             })
-            item(chip("⚙ Atur") {
+            item(chip("Atur", icon = R.drawable.ic_tune) {
                 if (screen().x < screen().y) toast("Putar HP ke landscape dulu")
                 else { if (active) setActive(false); open = false; draw(); showPopup() }
             })
-            item(chip("✕ Tutup panel") { stopSelf() })
+            item(chip("Tutup panel", icon = R.drawable.ic_close) { stopSelf() })
         }
     }
 

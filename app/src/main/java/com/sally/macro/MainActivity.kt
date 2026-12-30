@@ -1,27 +1,42 @@
 package com.sally.macro
 
-import android.app.Activity
-import android.content.Intent
+import android.content.*
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.net.Uri
-import android.os.Bundle
+import android.os.*
 import android.provider.Settings
 import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.card.MaterialCardView
+import com.google.android.material.color.DynamicColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
 import rikka.shizuku.Shizuku
+import kotlin.concurrent.thread
 
-class MainActivity : Activity() {
-    private lateinit var box: LinearLayout
+class MainActivity : AppCompatActivity() {
+    private lateinit var root: LinearLayout
+    private var macro: IMacro? = null
+    private var busy = false
+    private val prefs by lazy { getSharedPreferences("boost", MODE_PRIVATE) }
+    private val args by lazy {
+        Shizuku.UserServiceArgs(ComponentName(packageName, MacroService::class.java.name))
+            .daemon(false).processNameSuffix("macro").version(5)
+    }
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b); refresh() }
+        override fun onServiceDisconnected(n: ComponentName) { macro = null; refresh() }
+    }
     private val received = Shizuku.OnBinderReceivedListener { refresh() }
-    private val dead = Shizuku.OnBinderDeadListener { refresh() }
     private val result = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
 
     override fun onCreate(s: Bundle?) {
+        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(s)
-        box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 48, 48, 48) }
-        setContentView(ScrollView(this).apply { setBackgroundColor(0xFF121316.toInt()); addView(box) })
+        root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
+        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(root) })
         Shizuku.addBinderReceivedListenerSticky(received)
-        Shizuku.addBinderDeadListener(dead)
         Shizuku.addRequestPermissionResultListener(result)
     }
 
@@ -29,39 +44,99 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         Shizuku.removeBinderReceivedListener(received)
-        Shizuku.removeBinderDeadListener(dead)
         Shizuku.removeRequestPermissionResultListener(result)
+        if (macro != null && Shizuku.pingBinder()) Shizuku.unbindUserService(args, conn, false)
         super.onDestroy()
     }
 
-    private fun text(t: String, size: Float = 15f) = box.addView(TextView(this).apply {
-        text = t; textSize = size; setTextColor(Color.WHITE); setPadding(0, 24, 0, 8)
-    })
+    private fun card(title: String): LinearLayout {
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 32, 40, 32) }
+        root.addView(MaterialCardView(this).apply { addView(body) },
+            LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 24 })
+        body.addView(TextView(this).apply { text = title; textSize = 20f })
+        return body
+    }
 
-    private fun button(label: String, on: Boolean = true, action: () -> Unit) = box.addView(Button(this).apply {
-        text = label; isAllCaps = false; isEnabled = on; setOnClickListener { action() }
-    })
+    private fun LinearLayout.button(label: String, icon: Int, on: Boolean = true, action: () -> Unit) =
+        addView(MaterialButton(context).apply {
+            text = label; setIconResource(icon); isEnabled = on; setOnClickListener { action() }
+        }, LinearLayout.LayoutParams(-1, -2))
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+
+    // perintah shell tidak boleh jalan di main thread
+    private fun work(job: (IMacro) -> String) {
+        val m = macro ?: return toast("Shizuku belum tersambung")
+        busy = true; refresh()
+        thread {
+            val msg = try { job(m) } catch (e: Exception) { "Gagal: ${e.message}" }
+            runOnUiThread { busy = false; toast(msg); refresh() }
+        }
+    }
+
+    private fun report(failed: Int, ok: String) = if (failed == 0) ok else "$failed perintah gagal di HP ini"
 
     private fun refresh() {
         val overlay = Settings.canDrawOverlays(this)
         val running = Shizuku.pingBinder()
         val allowed = running && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        box.removeAllViews()
-        text("Sally Macro", 26f)
-        text((if (overlay) "✅" else "1️⃣") + " Izin tampil di atas aplikasi lain")
-        if (!overlay) button("Beri izin") {
-            startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        if (allowed && macro == null) Shizuku.bindUserService(args, conn)
+        root.removeAllViews()
+
+        card("Panel macro").apply {
+            if (!overlay) button("Beri izin overlay", R.drawable.ic_tune) {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            }
+            if (!running) addView(TextView(context).apply { text = "Buka Shizuku lalu tekan Start" })
+            else if (!allowed) button("Izinkan Shizuku", R.drawable.ic_check) { Shizuku.requestPermission(1) }
+            button("Tampilkan panel", R.drawable.ic_play, overlay && allowed) {
+                startForegroundService(Intent(context, OverlayService::class.java))
+                moveTaskToBack(true)
+            }
+            button("Tutup panel", R.drawable.ic_close) { stopService(Intent(context, OverlayService::class.java)) }
         }
-        text((if (allowed) "✅" else "2️⃣") + " Shizuku" +
-            if (running) "" else ": belum jalan. Buka aplikasi Shizuku lalu tekan Start")
-        if (running && !allowed) button("Izinkan Shizuku") { Shizuku.requestPermission(1) }
-        text("3️⃣ Mulai")
-        button("Tampilkan panel", overlay && allowed) {
-            startForegroundService(Intent(this, OverlayService::class.java))
-            moveTaskToBack(true)
+
+        card("Mode Game").apply {
+            val on = Boost.isOn(prefs)
+            for ((key, label) in Boost.options) addView(MaterialSwitch(context).apply {
+                text = label; isChecked = prefs.getBoolean(key, true); isEnabled = !on && !busy
+                setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean(key, c).apply() }
+            })
+            button(if (on) "Matikan Mode Game" else "Aktifkan Mode Game", R.drawable.ic_bolt, macro != null && !busy) {
+                @Suppress("DEPRECATION")
+                val hz = windowManager.defaultDisplay.supportedModes.maxOf { it.refreshRate }.toInt()
+                work { m ->
+                    if (on) report(Boost.disable(m, prefs), "Setelan dikembalikan")
+                    else report(Boost.enable(m, prefs, hz), "Mode Game aktif")
+                }
+            }
         }
-        button("Tutup panel") { stopService(Intent(this, OverlayService::class.java)) }
-        text("Cara pakai:\n• Buka game, ketuk ☰ Macro\n• ⚙ Atur → Atur posisi → Simpan\n" +
-            "• Ketuk ▶ Aktifkan\n• Darurat: tekan tombol power")
+
+        card("Tutup aplikasi").apply {
+            button("Pilih aplikasi", R.drawable.ic_add) { pickApps() }
+            val picked = prefs.getStringSet("apps", emptySet())!!.toList()
+            button("Tutup ${picked.size} aplikasi", R.drawable.ic_stop, picked.isNotEmpty() && macro != null && !busy) {
+                work { m ->
+                    report(picked.count { m.shell(arrayOf("am", "force-stop", it)).startsWith("ERR:") },
+                        "Aplikasi ditutup")
+                }
+            }
+        }
+    }
+
+    private fun pickApps() {
+        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = packageManager.queryIntentActivities(main, 0)
+            .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
+            .filter { it.first != packageName && it.first != "moe.shizuku.privileged.api" }
+            .distinctBy { it.first }.sortedBy { it.second.lowercase() }
+        val set = prefs.getStringSet("apps", emptySet())!!.toMutableSet()
+        MaterialAlertDialogBuilder(this).setTitle("Aplikasi yang akan ditutup")
+            .setMultiChoiceItems(apps.map { it.second }.toTypedArray(),
+                BooleanArray(apps.size) { apps[it].first in set }) { _, i, c ->
+                if (c) set.add(apps[i].first) else set.remove(apps[i].first)
+            }
+            .setPositiveButton("Simpan") { _, _ -> prefs.edit().putStringSet("apps", set).apply(); refresh() }
+            .setNegativeButton("Batal", null).show()
     }
 }

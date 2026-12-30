@@ -27,5 +27,10 @@ class MacroService : IMacro.Stub() {
     }
     override fun stop() { val p = proc; proc = null; p?.destroy(); last = "idle" }
     override fun status() = last
+    override fun shell(args: Array<String>): String = try {
+        val p = ProcessBuilder(*args).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText().trim()
+        if (p.waitFor() == 0) out else "ERR:$out"
+    } catch (e: Exception) { "ERR:${e.message}" }
     override fun destroy() { stop(); exitProcess(0) }
 }
