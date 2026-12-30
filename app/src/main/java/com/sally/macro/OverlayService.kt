@@ -18,6 +18,10 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 class OverlayService : Service() {
+    private val GREY = 0xE62B2F36.toInt()
+    private val BLUE = 0xFF1E66D0.toInt()
+    private val GREEN = 0xFF2E7D32.toInt()
+    private val RED = 0xFFB3261E.toInt()
     private lateinit var wm: WindowManager
     private lateinit var prefs: SharedPreferences
     private var macro: IMacro? = null
@@ -51,7 +55,7 @@ class OverlayService : Service() {
             if (!active) return
             val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service mati"
             if (st.startsWith("jalan")) {
-                (panel.getChildAt(0) as? TextView)?.text = "● S" + st.substringAfter(' ')
+                (panel.getChildAt(0) as? TextView)?.text = "● Senjata " + st.substringAfter(' ')
             } else if (st != "mulai") { active = false; draw(); toast("Gagal: $st"); return }
             ui.postDelayed(this, 500)
         }
@@ -89,7 +93,10 @@ class OverlayService : Service() {
         } catch (e: Exception) { toast("Gagal menyambung Shizuku") }
     }
 
-    override fun onStartCommand(i: Intent?, flags: Int, startId: Int) = START_NOT_STICKY
+    override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
+        if (i?.action == "stop") stopSelf()
+        return START_NOT_STICKY
+    }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -98,7 +105,11 @@ class OverlayService : Service() {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("p", "Panel", NotificationManager.IMPORTANCE_LOW))
         startForeground(1, Notification.Builder(this, "p").setContentTitle("Sally Macro aktif")
-            .setSmallIcon(android.R.drawable.ic_menu_edit).build())
+            .setSmallIcon(android.R.drawable.ic_menu_edit)
+            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Tutup panel",
+                PendingIntent.getService(this, 0, Intent(this, OverlayService::class.java).setAction("stop"),
+                    PendingIntent.FLAG_IMMUTABLE)).build())
+            .build())
         wm = getSystemService(WindowManager::class.java)
         prefs = getSharedPreferences("cfg", MODE_PRIVATE)
         presets = JSONArray(prefs.getString("presets", "[]"))
@@ -185,13 +196,18 @@ class OverlayService : Service() {
     private fun showMarkers() {
         editing = true
         val p = presets.getJSONObject(cur); val t = p.getJSONArray("t")
-        marker("SENJATA ${cur + 1}", Color.CYAN, p, "sx", "sy")
+        marker("GANTI\nSENJATA ${cur + 1}", Color.CYAN, p, "sx", "sy")
         for (i in 0 until t.length()) {
             val g = t.getJSONObject(i)
-            marker("PEMICU ${i + 1}", Color.RED, g, "tx", "ty")
-            marker(if (g.getInt("mode") == 0) "GESER ${i + 1}" else "TEMBAK ${i + 1}",
+            marker("TOMBOL\nTEMBAK ${i + 1}", Color.RED, g, "tx", "ty")
+            marker(if (g.getInt("mode") == 0) "AREA\nTARIK ${i + 1}" else "TITIK\nTEMBAK ${i + 1}",
                 Color.GREEN, g, "px", "py")
         }
+    }
+
+    private fun discardMarkers() {
+        markers.forEach { wm.removeView(it.view) }
+        markers.clear(); editing = false
     }
 
     private fun savePositions() {
@@ -213,58 +229,84 @@ class OverlayService : Service() {
 
     private fun closePopup() { popup?.let { wm.removeView(it) }; popup = null }
 
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun chip(label: String, color: Int = GREY, action: () -> Unit) = TextView(this).apply {
+        text = label; textSize = 14f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(color) }
+        setOnClickListener { action() }
+    }
+
+    private fun note(t: String, size: Float = 13f) = TextView(this).apply {
+        text = t; textSize = size; setTextColor(Color.WHITE); setPadding(0, dp(8), 0, dp(4))
+    }
+
+    private fun row(to: LinearLayout, vararg views: View) {
+        val r = LinearLayout(this)
+        views.forEach { r.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }) }
+        to.addView(r)
+    }
+
     private fun showPopup() {
         closePopup()
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(30, 20, 30, 20)
-        }
-        fun row() = LinearLayout(this).also { box.addView(it) }
-        fun button(to: LinearLayout, label: String, action: () -> Unit) =
-            to.addView(Button(this).apply { text = label; setOnClickListener { action() } },
-                LinearLayout.LayoutParams(0, -2, 1f))
-
-        val tabs = row()
-        for (i in 0 until presets.length())
-            button(tabs, if (i == cur) "[S${i + 1}]" else "S${i + 1}") { cur = i; showPopup() }
-        if (presets.length() < 4) button(tabs, "+") { addPreset(); cur = presets.length() - 1; showPopup() }
-        if (presets.length() > 1) button(tabs, "Hapus") { presets.remove(cur); cur = 0; save(); showPopup() }
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabs = (0 until presets.length()).map { i ->
+            chip("Senjata ${i + 1}", if (i == cur) BLUE else GREY) { cur = i; showPopup() }
+        }.toMutableList<View>()
+        if (presets.length() < 4) tabs.add(chip("+ Baru") { addPreset(); cur = presets.length() - 1; showPopup() })
+        row(box, *tabs.toTypedArray())
 
         val t = presets.getJSONObject(cur).getJSONArray("t")
+        if (t.length() == 0) box.addView(note("Belum ada tombol. Tambahkan satu di bawah."))
         for (i in 0 until t.length()) {
             val g = t.getJSONObject(i)
             val rapid = g.getInt("mode") == 1
-            val label = TextView(this).apply { setTextColor(Color.WHITE) }
+            box.addView(note("Tombol ${i + 1}", 16f))
+            fun mode(m: Int) { g.put("mode", m); save(); showPopup() }
+            row(box, chip("Tarik turun", if (rapid) GREY else BLUE) { mode(0) },
+                chip("Tembak beruntun", if (rapid) BLUE else GREY) { mode(1) },
+                chip("Hapus") { t.remove(i); save(); showPopup() })
+            val label = note("")
             fun show(v: Int) {
-                label.text = if (rapid) "Kecepatan tembak: ${4 + v * 16 / 100}/detik" else "Sensi geser: $v"
+                label.text = if (rapid) "Kecepatan: ${4 + v * 16 / 100} tembakan/detik"
+                    else "Kekuatan tarikan: $v (naikkan kalau bidikan masih naik)"
             }
-            val head = row()
-            button(head, "Pemicu ${i + 1}: ${if (rapid) "Rapid fire" else "Geser"}") {
-                g.put("mode", if (rapid) 0 else 1); save(); showPopup()
-            }
-            button(head, "Buang") { t.remove(i); save(); showPopup() }
             show(g.getInt("val"))
             box.addView(label)
             box.addView(SeekBar(this).apply {
                 max = 100; progress = g.getInt("val")
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(b: SeekBar, v: Int, u: Boolean) {
-                        g.put("val", v); show(v)
-                    }
+                    override fun onProgressChanged(b: SeekBar, v: Int, u: Boolean) { g.put("val", v); show(v) }
                     override fun onStartTrackingTouch(b: SeekBar) {}
                     override fun onStopTrackingTouch(b: SeekBar) { save() }
                 })
             })
         }
-        if (t.length() < 4) button(row(), "+ Pemicu") { t.put(newTrigger()); save(); showPopup() }
-        val foot = row()
-        button(foot, "Atur posisi") { closePopup(); showMarkers(); open = true; draw() }
-        button(foot, "Tutup") { closePopup() }
+        if (t.length() < 4) row(box, chip("+ Tambah tombol") { t.put(newTrigger()); save(); showPopup() })
+        if (presets.length() > 1) {
+            var sure = false
+            lateinit var del: TextView
+            del = chip("Hapus senjata ${cur + 1}", RED) {
+                if (sure) { presets.remove(cur); cur = 0; save(); showPopup() }
+                else { sure = true; del.text = "Ketuk lagi untuk menghapus" }
+            }
+            row(box, del)
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = GradientDrawable().apply { cornerRadius = dp(18).toFloat(); setColor(0xF2181A1F.toInt()) }
+        }
+        root.addView(ScrollView(this).apply { addView(box) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        row(root, chip("Atur posisi") { closePopup(); showMarkers(); draw() },
+            chip("Selesai", BLUE) { closePopup() })
 
         val s = screen()
-        val lp = params((s.x * 0.6f).toInt(), (s.y * 0.85f).toInt())
-        lp.x = (s.x * 0.2f).toInt(); lp.y = (s.y * 0.07f).toInt()
-        popup = ScrollView(this).apply { setBackgroundColor(0xEE222222.toInt()); addView(box) }
-        wm.addView(popup, lp)
+        val lp = params((s.x * 0.6f).toInt(), (s.y * 0.9f).toInt())
+        lp.x = (s.x * 0.2f).toInt(); lp.y = (s.y * 0.05f).toInt()
+        popup = root
+        wm.addView(root, lp)
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
@@ -275,7 +317,7 @@ class OverlayService : Service() {
         try {
             if (!on) { active = false; m.stop(); return }
             val rot = wm.defaultDisplay.rotation
-            if (rot != Surface.ROTATION_90 && rot != Surface.ROTATION_270) return toast("Aktifkan saat landscape")
+            if (rot != Surface.ROTATION_90 && rot != Surface.ROTATION_270) return toast("Putar HP ke landscape dulu")
             val s = screen()
             val a = mutableListOf(applicationInfo.nativeLibraryDir + "/libmerger.so",
                 if (rot == Surface.ROTATION_270) "1" else "0", "${s.x * 1000 / s.y}")
@@ -291,7 +333,7 @@ class OverlayService : Service() {
             }
             m.start(a.toTypedArray())
             active = true
-            toast("Angkat jari 1 detik")
+            toast("Macro aktif. Lepas semua jari sebentar")
             ui.removeCallbacks(watch)
             ui.postDelayed(watch, 1500)
         } catch (e: RemoteException) { active = false; macro = null; toast("Service terputus") }
@@ -299,31 +341,23 @@ class OverlayService : Service() {
 
     private fun draw() {
         panel.removeAllViews()
-        fun item(label: String, color: Int, action: () -> Unit): TextView {
-            val t = TextView(this).apply {
-                text = label; textSize = 13f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-                setPadding(28, 18, 28, 18)
-                background = GradientDrawable().apply { cornerRadius = 20f; setColor(color) }
-                setOnClickListener { action(); draw() }
-            }
-            panel.addView(t, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 6 })
-            return t
-        }
-        val dark = 0xCC222222.toInt()
-        val head = item(if (active) "● ON" else "☰", if (active) 0xCCB71C1C.toInt() else dark) {}
+        fun item(v: View) = panel.addView(v, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+        val head = chip(if (active) "● ON" else "☰ Macro", if (active) RED else GREY) {}
+        item(head)
         drag(head, panelLp, panel, { true }) { open = !open; draw() }
-        if (!open) return
         if (editing) {
-            item("Simpan posisi", 0xCC2E7D32.toInt()) { savePositions(); showPopup() }
-            return
-        }
-        item(if (active) "Matikan" else "Aktifkan", dark) { closePopup(); setActive(!active) }
-        item("Edit", dark) {
-            if (screen().x < screen().y) toast("Edit saat landscape")
-            else {
-                if (active) setActive(false)
-                showPopup()
-            }
+            item(note("Geser tiap lingkaran ke\ntempatnya di layar game").apply { setBackgroundColor(GREY) })
+            item(chip("Simpan", GREEN) { savePositions(); draw(); showPopup() })
+            item(chip("Batal") { discardMarkers(); draw(); showPopup() })
+        } else if (open) {
+            item(chip(if (active) "■ Matikan" else "▶ Aktifkan", if (active) RED else GREEN) {
+                closePopup(); setActive(!active); if (active) open = false; draw()
+            })
+            item(chip("⚙ Atur") {
+                if (screen().x < screen().y) toast("Putar HP ke landscape dulu")
+                else { if (active) setActive(false); open = false; draw(); showPopup() }
+            })
+            item(chip("✕ Tutup panel") { stopSelf() })
         }
     }
 
