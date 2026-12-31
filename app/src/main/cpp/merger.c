@@ -87,13 +87,14 @@ static void to_land(int x, int y, double *lx, double *ly) {
     *ly = flip ? u : 1 - u;
 }
 
-struct trig { int mode, slot, down, was, pending; double tx, ty, r, px, py, val, cur, next, fire; };
-struct button { int parent; double x, y, r, *val; };
+struct trig { int mode, slot, down, was, pending, block; double tx, ty, r, px, py, val, cur, next, fire; };
+struct button { int parent, block; double x, y, r, *val; };
 static double aspect;
 static struct trig *tr;
 static struct button *bt;
 
-static int near(double x, double y, double a, double b, double r) { return hypot((x - a) * aspect, y - b) < r; }
+// area kotak: r = setengah sisi
+static int near(double x, double y, double a, double b, double r) { return fabs((x - a) * aspect) < r && fabs(y - b) < r; }
 // tekanan/ukuran sentuh: tanpa ini tekanan 0 dianggap hover
 static const int contact[] = {ABS_MT_PRESSURE, ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR};
 static int contact_val[3], next_id;
@@ -127,19 +128,20 @@ int main(int argc, char **argv) {
     tr = calloc(argc, sizeof *tr); bt = calloc(argc, sizeof *bt);
     int *parent_at = calloc(argc, sizeof *parent_at);
     for (int i = 3; i < argc;) {
-        if (argv[i][0] == 'T' && i + 7 < argc && !nb) {
+        if (argv[i][0] == 'T' && i + 8 < argc && !nb) {
             struct trig *t = &tr[nt];
             nt++; t->mode = atoi(argv[i + 1]);
             t->tx = num(argv[i + 2], 1000); t->ty = num(argv[i + 3], 1000); t->r = num(argv[i + 4], 1000);
-            t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 1);
-            i += 8;
-        } else if ((argv[i][0] == 'P' || argv[i][0] == 'C') && i + 3 + nt + (argv[i][0] == 'C') < argc) {
+            t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 1); t->block = atoi(argv[i + 8]);
+            i += 9;
+        } else if ((argv[i][0] == 'P' || argv[i][0] == 'C') && i + 4 + nt + (argv[i][0] == 'C') < argc) {
             struct button *b = &bt[nb++];
             b->parent = -1; b->val = calloc(argc, sizeof *b->val);
             if (argv[i][0] == 'C') b->parent = atoi(argv[++i]);
             b->x = num(argv[i + 1], 1000); b->y = num(argv[i + 2], 1000); b->r = num(argv[i + 3], 1000);
-            for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 4 + k], 1);
-            i += 4 + nt;
+            for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 5 + k], 1);
+            b->block = atoi(argv[i + 4]);
+            i += 5 + nt;
         } else if (argv[i][0] == 'I' && i + 2 < argc) {
             ip = atoi(argv[i + 1]); is = atoi(argv[i + 2]); i += 3;
         } else die("bad argument");
@@ -184,6 +186,8 @@ int main(int argc, char **argv) {
     int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0}, held[32];
     double lx[32], ly[32];
     memset(held, 0, sizeof held);
+    int fslot[256], blocked[32] = {0}, gone[32] = {0};
+    char sent[512] = "";
     struct input_event frame[256];
     double last = now(), beat = last;
     struct pollfd pf[6] = {{in, POLLIN, 0}, {0, POLLIN, 0}};
@@ -218,13 +222,44 @@ int main(int argc, char **argv) {
             if (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID) {
                 fresh[slot] = e.value >= 0; held[slot] = 0;
             }
-            if (n < 256) frame[n++] = e;
+            if (e.type == EV_ABS && e.code == ABS_MT_TRACKING_ID && e.value < 0) gone[slot] = 1;
+            if (n < 256) { fslot[n] = slot; frame[n++] = e; }
             if (!(e.type == EV_SYN && e.code == SYN_REPORT)) continue;
-            for (int i = 0; i < n; i++) emit(frame[i].type, frame[i].code, frame[i].value);
+            // tentukan dulu sentuhan baru mana yang tidak diteruskan ke game
+            for (int i = 0; i < 32; i++) if (fresh[i]) {
+                to_land(sx[i], sy[i], &lx[i], &ly[i]); // posisi awal sentuhan
+                blocked[i] = 0;
+                if (now() - beat >= 0.5) continue;
+                for (int k = 0; k < nt; k++)
+                    if (tr[k].block && near(lx[i], ly[i], tr[k].tx, tr[k].ty, tr[k].r)) blocked[i] = 1;
+                int pn = 0;
+                for (int p = 0; p < nb; p++) {
+                    int top_button = bt[p].parent < 0, idx = top_button ? pn++ : bt[p].parent;
+                    if ((top_button || idx == cp) && bt[p].block
+                        && near(lx[i], ly[i], bt[p].x, bt[p].y, bt[p].r)) blocked[i] = 1;
+                }
+            }
+            for (int i = 0; i < n; i++) {
+                struct input_event *f = &frame[i];
+                if (f->type == EV_SYN && f->code == SYN_REPORT) continue;
+                if (f->type == EV_ABS && f->code >= ABS_MT_SLOT && f->code <= ABS_MT_TOOL_Y) {
+                    if (f->code == ABS_MT_SLOT || blocked[fslot[i]]) continue;
+                    emit(EV_ABS, ABS_MT_SLOT, fslot[i]);
+                }
+                emit(f->type, f->code, f->value);
+            }
+            // posisi ditulis ulang: perangkat virtual bisa menyimpan nilai lama di slot ini
+            for (int i = 0; i < 32; i++) if (fresh[i] && !blocked[i]) {
+                emit(EV_ABS, ABS_MT_SLOT, i);
+                emit(EV_ABS, ABS_MT_POSITION_X, sx[i]);
+                emit(EV_ABS, ABS_MT_POSITION_Y, sy[i]);
+            }
+            emit(EV_ABS, ABS_MT_SLOT, slot);
+            emit(EV_SYN, SYN_REPORT, 0);
             n = 0;
+            for (int i = 0; i < 32; i++) if (gone[i]) { gone[i] = 0; if (!fresh[i]) blocked[i] = 0; }
             for (int i = 0; i < 32; i++) if (fresh[i]) {
                 fresh[i] = 0; held[i] = 1;
-                to_land(sx[i], sy[i], &lx[i], &ly[i]); // posisi awal sentuhan
                 int pn = 0, hit = -1, set = -1;
                 for (int p = 0; p < nb; p++) {
                     int top_button = bt[p].parent < 0, idx = top_button ? pn++ : bt[p].parent;
@@ -242,8 +277,13 @@ int main(int argc, char **argv) {
                     if (cs == order) { cs = -1; set = parent_at[cp]; } else { cs = order; set = hit; }
                 }
                 for (int k = 0; k < nt; k++) tr[k].val = bt[set].val[k];
-                printf("jalan %d %d\n", cp + 1, cs + 1); fflush(stdout);
             }
+            // laporkan preset aktif + titik jari yang sedang menekan (untuk warna tombol)
+            char msg[512];
+            int len = snprintf(msg, sizeof msg, "jalan %d %d ", cp + 1, cs + 1);
+            for (int i = 0; i < 32 && len < 480; i++) if (held[i])
+                len += snprintf(msg + len, sizeof msg - len, "%d,%d;", (int)(lx[i] * 1000), (int)(ly[i] * 1000));
+            if (strcmp(msg, sent)) { strcpy(sent, msg); puts(msg); fflush(stdout); }
         }
         if (n) continue;
         double t = now(), dt = t - last;

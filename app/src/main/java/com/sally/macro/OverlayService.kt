@@ -82,7 +82,9 @@ class OverlayService : Service() {
                 val w = st.split(' ')
                 val np = (w.getOrNull(1)?.toIntOrNull() ?: 0) - 1
                 val ns = (w.getOrNull(2)?.toIntOrNull() ?: 0) - 1
-                if (np != curP || ns != curS) { curP = np; curS = ns; prefs.edit().putInt("p$cur", np).putInt("s$cur", ns).apply(); drawRings(); drawLabel() }
+                if (np != curP || ns != curS) { curP = np; curS = ns; prefs.edit().putInt("p$cur", np).putInt("s$cur", ns).apply(); drawRings(); drawLabel(); touches = "?" }
+                val now = w.getOrNull(3) ?: ""
+                if (now != touches) { touches = now; light() }
             } else if (st != "mulai") { active = false; draw(); toast("Failed: $st"); return }
             ui.postDelayed(this, 30)
         }
@@ -232,7 +234,7 @@ class OverlayService : Service() {
             fun ring(o: JSONObject, kx: String, ky: String, label: String, parent: Int) {
                 val v = TextView(this).apply {
                     text = label; textSize = 9f; setTextColor(PINK); gravity = Gravity.CENTER; visibility = View.GONE
-                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat()) }
+                    background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat()) }
                 }
                 val d = s.y * size(o) / 100
                 val lp = params(d, d)
@@ -240,6 +242,7 @@ class OverlayService : Service() {
                 lp.alpha = 0.6f
                 lp.x = (o.getDouble(kx) * s.x).toInt() - d / 2
                 lp.y = (o.getDouble(ky) * s.y).toInt() - d / 2
+                v.tag = doubleArrayOf(o.getDouble(kx), o.getDouble(ky), size(o) / 200.0)
                 wm.addView(v, lp); rings.add(v to parent)
             }
             m.getJSONArray("t").objects().forEachIndexed { i, g -> ring(g, "tx", "ty", "${i + 1}", -1) }
@@ -280,6 +283,21 @@ class OverlayService : Service() {
         }
     }
 
+    private var touches = ""
+
+    private fun light() {
+        val s = screen(); val aspect = s.x.toDouble() / s.y
+        val points = touches.split(';').mapNotNull {
+            val p = it.split(',')
+            if (p.size == 2) p[0].toDouble() / 1000 to p[1].toDouble() / 1000 else null
+        }
+        for ((v, _) in rings) {
+            val (x, y, r) = v.tag as DoubleArray
+            val hit = points.any { abs((it.first - x) * aspect) < r && abs(it.second - y) < r }
+            (v.background as GradientDrawable).setColor(if (hit) 0xCCFF5A5F.toInt() else Color.TRANSPARENT)
+        }
+    }
+
     private fun save() = prefs.edit().putString("presets", presets.toString()).apply()
 
     private fun screen() = Point().also { wm.defaultDisplay.getRealSize(it) }
@@ -293,7 +311,7 @@ class OverlayService : Service() {
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
     }
 
-    private fun drag(v: View, lp: WindowManager.LayoutParams, root: View, allowed: () -> Boolean, tap: () -> Unit) {
+    private fun drag(v: View, lp: WindowManager.LayoutParams, root: View, allowed: () -> Boolean, moveEnd: () -> Unit = {}, tap: () -> Unit) {
         var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
         v.setOnTouchListener { _, e ->
             val x = e.rawX - sx; val y = e.rawY - sy
@@ -302,7 +320,7 @@ class OverlayService : Service() {
                 MotionEvent.ACTION_MOVE -> if (allowed() && (moved || abs(x) > 12 || abs(y) > 12)) {
                     moved = true; lp.x = ox + x.toInt(); lp.y = oy + y.toInt(); wm.updateViewLayout(root, lp)
                 }
-                MotionEvent.ACTION_UP -> if (!moved) tap()
+                MotionEvent.ACTION_UP -> if (!moved) tap() else moveEnd()
             }
             true
         }
@@ -347,14 +365,26 @@ class OverlayService : Service() {
         val v = TextView(this).apply {
             text = label; textSize = 9f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(if (obj === sel) 0x66FF5A5F else 0x33000000)
+                cornerRadius = dp(6).toFloat(); setColor(if (obj === sel) 0x66FF5A5F else 0x33000000)
                 setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat())
             }
         }
         val lp = params(d, d)
         lp.x = (obj.getDouble(kx) * s.x).toInt() - d / 2; lp.y = (obj.getDouble(ky) * s.y).toInt() - d / 2
         wm.addView(v, lp); markers.add(Marker(v, lp, obj, kx, ky))
-        drag(v, lp, v, { true }) { tap?.invoke() }
+        drag(v, lp, v, { true }, { snap(v, lp) }) { tap?.invoke() }
+    }
+
+    // rapikan: sejajarkan dengan tombol lain, selain itu tempel ke grid
+    private fun snap(v: View, lp: WindowManager.LayoutParams) {
+        if (!prefs.getBoolean("snap", true)) return
+        val grid = screen().y / 40
+        val others = markers.filter { it.view !== v }
+        fun fit(c: Int, lines: List<Int>) =
+            lines.minByOrNull { abs(it - c) }?.takeIf { abs(it - c) <= dp(10) } ?: ((c + grid / 2) / grid * grid)
+        lp.x = fit(lp.x + lp.width / 2, others.map { it.lp.x + it.lp.width / 2 }) - lp.width / 2
+        lp.y = fit(lp.y + lp.height / 2, others.map { it.lp.y + it.lp.height / 2 }) - lp.height / 2
+        wm.updateViewLayout(v, lp)
     }
 
     private fun showMarkers() {
@@ -711,6 +741,7 @@ class OverlayService : Service() {
                 if (a.objects().count { it.getInt("mode") == 5 } >= 6) toast("Max 6 steps")
                 else { a.put(newAction(a.length()).put("mode", 5)); refresh() }
             })
+            card(box).addView(passSwitch(g))
             a.objects().forEachIndexed { i, x ->
                 val c = card(box)
                 row(c, "Action ${i + 1}", trash { if (a.length() > 1) { a.remove(i); refresh() } else toast("Keep at least one") })
@@ -744,6 +775,7 @@ class OverlayService : Service() {
             val b = if (sub) subs.getJSONObject(n[1]) else parent
             val set = b.getJSONObject("v")
             row(box, if (sub) "Stance" else "Preset", back(if (sub) "p${n[0]}" else "main"))
+            card(box).addView(passSwitch(b))
             card(box).addView(EditText(ui3).apply {
                 setText(b.getString("n")); setTextColor(FG); textSize = 14f; setSingleLine()
                 filters = arrayOf(InputFilter.LengthFilter(12))
@@ -810,6 +842,13 @@ class OverlayService : Service() {
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
 
+    private fun blocks(o: JSONObject) = if (o.optBoolean("block")) "1" else "0"
+
+    private fun passSwitch(o: JSONObject) = MaterialSwitch(ui3).apply {
+        text = "Pass tap to game"; setTextColor(FG); isChecked = !o.optBoolean("block")
+        setOnCheckedChangeListener { _, on -> o.put("block", !on); save() }
+    }
+
     private fun setActive(on: Boolean) {
         if (!on) {
             active = false; ui.removeCallbacks(watch)
@@ -835,7 +874,7 @@ class OverlayService : Service() {
             }
             for (g in macroNow.getJSONArray("t").objects()) for (x in g.getJSONArray("a").objects())
                 a += listOf("T", "${x.getInt("mode")}", pm(g, "tx"), pm(g, "ty"), radius(g),
-                    pm(x, "px"), pm(x, "py"), "${base[x.getString("id")]}")
+                    pm(x, "px"), pm(x, "py"), "${base[x.getString("id")]}", blocks(g))
             macroNow.getJSONArray("p").objects().forEachIndexed { i, b ->
                 val set = b.getJSONObject("v")
                 fun vals(child: JSONObject?) = actions(macroNow).map {
@@ -843,14 +882,14 @@ class OverlayService : Service() {
                     val own = set.optInt(id, base[id]!!)
                     "${child?.optInt(id, own) ?: own}"
                 }
-                a += listOf("P", pm(b, "x"), pm(b, "y"), radius(b)) + vals(null)
+                a += listOf("P", pm(b, "x"), pm(b, "y"), radius(b), blocks(b)) + vals(null)
                 b.getJSONArray("s").objects().forEach {
-                    a += listOf("C", "$i", pm(it, "x"), pm(it, "y"), radius(it)) + vals(it.getJSONObject("v"))
+                    a += listOf("C", "$i", pm(it, "x"), pm(it, "y"), radius(it), blocks(it)) + vals(it.getJSONObject("v"))
                 }
             }
             curP = prefs.getInt("p$cur", -1); curS = prefs.getInt("s$cur", -1)
             a += listOf("I", "$curP", "$curS")
-            runRot = rot
+            runRot = rot; touches = ""
             m.start(a.toTypedArray())
             active = true
             toast("Macro on. Lift all fingers")
@@ -878,14 +917,23 @@ class OverlayService : Service() {
         panel.background = GradientDrawable().apply {
             cornerRadii = floatArrayOf(0f, 0f, 48f, 48f, 48f, 48f, 0f, 0f); setColor(0xF2000000.toInt())
         }
-        fun item(label: String, icon: Int, act: () -> Unit) {
+        fun item(label: String, icon: Int, act: () -> Unit): MaterialButton {
             val b = btn(label, icon, action = act)
             panel.addView(b, LinearLayout.LayoutParams(-2, -2))
             b.translationX = -dp(160).toFloat(); b.animate().translationX(0f).setDuration(150)
+            return b
         }
         if (editing) {
             item("Save", R.drawable.ic_check) { finishEdit(true) }
             item("Cancel", R.drawable.ic_close) { finishEdit(false) }
+            fun tint(on: Boolean) = ColorStateList.valueOf(if (on) BLUE else GREY)
+            val snapButton = item("Snap", R.drawable.ic_snap) {}
+            snapButton.backgroundTintList = tint(prefs.getBoolean("snap", true))
+            snapButton.setOnClickListener {
+                val on = !prefs.getBoolean("snap", true)
+                prefs.edit().putBoolean("snap", on).apply(); snapButton.backgroundTintList = tint(on)
+                toast(if (on) "Snap on" else "Snap off")
+            }
         } else {
             item(if (active) "Stop" else "Start", if (active) R.drawable.ic_stop else R.drawable.ic_play) {
                 closePopup(); setActive(!active); open = false; draw()
