@@ -11,7 +11,7 @@ class Skin(private val bmp: Bitmap?, private val radius: Float) : Drawable() {
 
     override fun draw(c: Canvas) {
         val r = RectF(bounds)
-        paint.shader = null; paint.color = 0xFF141518.toInt()
+        paint.shader = null; paint.color = 0xFF000000.toInt()
         c.drawRoundRect(r, radius, radius, paint)
         val b = bmp ?: return
         val k = maxOf(r.width() / b.width, r.height() / b.height)
@@ -22,7 +22,7 @@ class Skin(private val bmp: Bitmap?, private val radius: Float) : Drawable() {
             })
         }
         c.drawRoundRect(r, radius, radius, paint)
-        paint.shader = null; paint.color = 0x99141518.toInt()
+        paint.shader = null; paint.color = 0x99000000.toInt()
         c.drawRoundRect(r, radius, radius, paint)
     }
 

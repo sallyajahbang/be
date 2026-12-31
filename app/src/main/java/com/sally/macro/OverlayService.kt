@@ -392,7 +392,7 @@ class OverlayService : Service() {
         if (index < 0) return
         val bar = LinearLayout(this).apply {
             setPadding(dp(4), dp(2), dp(4), dp(2))
-            background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0xF21E2024.toInt()) }
+            background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0xF2111214.toInt()) }
         }
         fun resize(by: Int) {
             o.put("d", (size(o) + by).coerceIn(6, 30))
@@ -453,7 +453,7 @@ class OverlayService : Service() {
 
     private fun card(to: LinearLayout) = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(6), dp(8), dp(6))
-        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xCC1E2024.toInt()) }
+        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xCC111214.toInt()) }
         to.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
@@ -876,7 +876,7 @@ class OverlayService : Service() {
             return
         }
         panel.background = GradientDrawable().apply {
-            cornerRadii = floatArrayOf(0f, 0f, 48f, 48f, 48f, 48f, 0f, 0f); setColor(0xF2141518.toInt())
+            cornerRadii = floatArrayOf(0f, 0f, 48f, 48f, 48f, 48f, 0f, 0f); setColor(0xF2000000.toInt())
         }
         fun item(label: String, icon: Int, act: () -> Unit) {
             val b = btn(label, icon, action = act)

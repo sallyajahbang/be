@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun card(title: String): LinearLayout {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 32, 40, 32) }
-        root.addView(MaterialCardView(this).apply { setCardBackgroundColor(0xCC1E2024.toInt()); addView(body) },
+        root.addView(MaterialCardView(this).apply { setCardBackgroundColor(0xCC111214.toInt()); addView(body) },
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 24 })
         body.addView(TextView(this).apply { text = title; textSize = 20f })
         return body
