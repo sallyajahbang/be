@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.*
 import android.provider.Settings
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
@@ -30,10 +31,22 @@ class MainActivity : AppCompatActivity() {
     private val received = Shizuku.OnBinderReceivedListener { refresh() }
     private val result = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
 
+    private val pick = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) try {
+            contentResolver.openInputStream(uri)!!.use { i -> Skin.file(this).outputStream().use { i.copyTo(it) } }
+            applySkin()
+        } catch (e: Exception) { toast("Gambar tidak bisa dibuka") }
+    }
+    private lateinit var page: ScrollView
+
+    private fun applySkin() { page.background = Skin.of(this, 0f) }
+
     override fun onCreate(s: Bundle?) {
         super.onCreate(s)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(root) })
+        page = ScrollView(this).apply { fitsSystemWindows = true; addView(root) }
+        setContentView(page)
+        applySkin()
         Shizuku.addBinderReceivedListenerSticky(received)
         Shizuku.addRequestPermissionResultListener(result)
     }
@@ -49,7 +62,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun card(title: String): LinearLayout {
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 32, 40, 32) }
-        root.addView(MaterialCardView(this).apply { addView(body) },
+        root.addView(MaterialCardView(this).apply { setCardBackgroundColor(0xCC1E2024.toInt()); addView(body) },
             LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 24 })
         body.addView(TextView(this).apply { text = title; textSize = 20f })
         return body
@@ -94,6 +107,13 @@ class MainActivity : AppCompatActivity() {
             button("Tutup panel", R.drawable.ic_close) { stopService(Intent(context, OverlayService::class.java)) }
         }
 
+        card("Tampilan").apply {
+            button("Pilih gambar latar", R.drawable.ic_add) { pick.launch("image/*") }
+            button("Hapus gambar latar", R.drawable.ic_delete, Skin.file(context).exists()) {
+                Skin.file(context).delete(); applySkin(); refresh()
+            }
+        }
+
         card("Mode Game").apply {
             val on = Boost.isOn(prefs)
             for ((key, label) in Boost.options) addView(MaterialSwitch(context).apply {
@@ -130,6 +150,7 @@ class MainActivity : AppCompatActivity() {
             .distinctBy { it.first }.sortedBy { it.second.lowercase() }
         val set = prefs.getStringSet("apps", emptySet())!!.toMutableSet()
         MaterialAlertDialogBuilder(this).setTitle("Aplikasi yang akan ditutup")
+            .setBackground(Skin.of(this, 48f))
             .setMultiChoiceItems(apps.map { it.second }.toTypedArray(),
                 BooleanArray(apps.size) { apps[it].first in set }) { _, i, c ->
                 if (c) set.add(apps[i].first) else set.remove(apps[i].first)

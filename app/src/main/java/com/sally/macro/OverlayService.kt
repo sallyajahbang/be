@@ -32,16 +32,16 @@ class OverlayService : Service() {
         ContextThemeWrapper(this, R.style.Theme_Sally)
     }
     private fun attr(a: Int) = MaterialColors.getColor(ui3, a, Color.DKGRAY)
-    private val GREY by lazy { attr(M.attr.colorSurfaceContainerHigh) }
+    private val GREY by lazy { Color.TRANSPARENT }
     private val BLUE by lazy { attr(M.attr.colorPrimaryContainer) }
     private val GREEN by lazy { BLUE }
-    private val RED by lazy { 0xFFC2185B.toInt() }
+    private val RED by lazy { 0xFFB3202A.toInt() }
     private val FG by lazy { attr(M.attr.colorOnSurface) }
-    private val PINK = 0xFFFFB0C8.toInt()
+    private val PINK = 0xFFFF5A5F.toInt()
     private var curP = -1
     private var curS = -1
     private var sp = -1
-    private var label: View? = null
+    private var label: TextView? = null
     private lateinit var wm: WindowManager
     private lateinit var prefs: SharedPreferences
     private var macro: IMacro? = null
@@ -80,7 +80,7 @@ class OverlayService : Service() {
                 val ns = (w.getOrNull(2)?.toIntOrNull() ?: 0) - 1
                 if (np != curP || ns != curS) { curP = np; curS = ns; drawRings(); drawLabel() }
             } else if (st != "mulai") { active = false; draw(); toast("Gagal: $st"); return }
-            ui.postDelayed(this, 200)
+            ui.postDelayed(this, 30)
         }
     }
 
@@ -146,6 +146,8 @@ class OverlayService : Service() {
         panel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         panelLp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
         panelLp.y = 100
+        panel.setPadding(dp(2), dp(2), dp(2), dp(2))
+        panel.background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0xE6141518.toInt()) }
         wm.addView(panel, panelLp)
         draw()
     }
@@ -200,30 +202,38 @@ class OverlayService : Service() {
     private fun size(o: JSONObject) = o.optInt("d", 14)
 
     // outline tombol: tidak bisa disentuh, alpha < 0.8 supaya sentuhan tembus di Android 12+
-    private val rings = mutableListOf<View>()
+    private val rings = mutableListOf<Pair<View, Int>>() // view, preset induk (-1 = selalu tampil)
+    private var ringKey = ""
+
     private fun drawRings() {
-        rings.forEach { wm.removeView(it) }; rings.clear()
         val s = screen()
-        if (prefs.getBoolean("hide", false) || editing || popup != null || s.x < s.y) return
         val m = presets.getJSONObject(cur)
-        fun ring(o: JSONObject, kx: String, ky: String, label: String) {
-            val v = TextView(this).apply {
-                text = label; textSize = 10f; setTextColor(PINK); gravity = Gravity.CENTER
-                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(2), PINK) }
+        val key = "$m${s.x}x${s.y}"
+        if (key != ringKey) {
+            ringKey = key
+            rings.forEach { wm.removeView(it.first) }; rings.clear()
+            fun ring(o: JSONObject, kx: String, ky: String, label: String, parent: Int) {
+                val v = TextView(this).apply {
+                    text = label; textSize = 9f; setTextColor(PINK); gravity = Gravity.CENTER; visibility = View.GONE
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), PINK) }
+                }
+                val d = s.y * size(o) / 100
+                val lp = params(d, d)
+                lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                lp.alpha = 0.6f
+                lp.x = (o.getDouble(kx) * s.x).toInt() - d / 2
+                lp.y = (o.getDouble(ky) * s.y).toInt() - d / 2
+                wm.addView(v, lp); rings.add(v to parent)
             }
-            val d = s.y * size(o) / 100
-            val lp = params(d, d)
-            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            lp.alpha = 0.6f
-            lp.x = (o.getDouble(kx) * s.x).toInt() - d / 2
-            lp.y = (o.getDouble(ky) * s.y).toInt() - d / 2
-            wm.addView(v, lp); rings.add(v)
+            m.getJSONArray("t").objects().forEachIndexed { i, g -> ring(g, "tx", "ty", "${i + 1}", -1) }
+            m.getJSONArray("p").objects().forEachIndexed { i, b ->
+                ring(b, "x", "y", b.getString("n"), -1)
+                b.getJSONArray("s").objects().forEach { ring(it, "x", "y", it.getString("n"), i) }
+            }
         }
-        m.getJSONArray("t").objects().forEachIndexed { i, g -> ring(g, "tx", "ty", "${i + 1}") }
-        m.getJSONArray("p").objects().forEachIndexed { i, b ->
-            ring(b, "x", "y", b.getString("n"))
-            if (!active || i == curP) b.getJSONArray("s").objects().forEach { ring(it, "x", "y", it.getString("n")) }
-        }
+        val show = !prefs.getBoolean("hide", false) && !editing && popup == null && s.x > s.y
+        for ((v, parent) in rings)
+            v.visibility = if (show && (parent < 0 || !active || parent == curP)) View.VISIBLE else View.GONE
     }
 
     private fun save() = prefs.edit().putString("presets", presets.toString()).apply()
@@ -318,19 +328,26 @@ class OverlayService : Service() {
             setTextColor(FG); backgroundTintList = ColorStateList.valueOf(color)
             setIconResource(icon); iconTint = ColorStateList.valueOf(PINK)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START; iconPadding = if (text) dp(6) else 0
-            minWidth = dp(48); minimumWidth = dp(48); setPadding(dp(12), 0, dp(12), 0)
+            textSize = 12f; iconSize = dp(18); insetTop = 0; insetBottom = 0
+            minWidth = dp(36); minimumWidth = dp(36); minHeight = dp(36); minimumHeight = dp(36)
+            setPadding(dp(9), 0, dp(9), 0)
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+            // tanpa bayangan, supaya tidak tampak sebagai kotak per tombol
+            if (color == Color.TRANSPARENT) { stateListAnimator = null; elevation = 0f }
             setOnClickListener { action() }
         }
 
     private fun note(t: String, size: Float = 14f) = TextView(ui3).apply {
-        text = t; textSize = size; setTextColor(FG); setPadding(dp(8), dp(8), dp(8), dp(8))
+        text = t; textSize = size; setTextColor(FG); setPadding(dp(6), dp(4), dp(6), dp(4))
     }
 
     // judul di kiri (melebar), tombol ikon di kanan
     private fun row(to: LinearLayout, title: String, vararg views: View) {
         val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        r.addView(note(title, 15f), LinearLayout.LayoutParams(0, -2, 1f))
-        views.forEach { r.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) }) }
+        r.addView(note(title), LinearLayout.LayoutParams(0, -2, 1f))
+        views.firstOrNull { it.contentDescription?.startsWith("Edit") == true || it.contentDescription == "Pakai dan edit" }
+            ?.let { edit -> r.getChildAt(0).setOnClickListener { edit.performClick() } }
+        views.forEach { r.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(2) }) }
         to.addView(r)
     }
 
@@ -339,23 +356,23 @@ class OverlayService : Service() {
     private fun refresh() { save(); showPopup() }
 
     private fun drawLabel() {
-        label?.let { wm.removeView(it) }; label = null
+        val v = label ?: TextView(this).apply {
+            textSize = 14f; setTextColor(Color.RED); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            val lp = params(dp(260), WindowManager.LayoutParams.WRAP_CONTENT)
+            lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.y = dp(4)
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.alpha = 0.8f
+            wm.addView(this, lp); label = this
+        }
+        v.visibility = if (active) View.VISIBLE else View.GONE
         if (!active) return
         val b = presets.getJSONObject(cur).getJSONArray("p").optJSONObject(curP)
         val sub = b?.getJSONArray("s")?.optJSONObject(curS)
-        val v = TextView(this).apply {
-            text = (b?.getString("n") ?: "Dasar") + (sub?.let { " - " + it.getString("n") } ?: "")
-            textSize = 18f; setTextColor(Color.RED); typeface = Typeface.DEFAULT_BOLD
-        }
-        val lp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
-        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.y = dp(6)
-        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-        lp.alpha = 0.8f
-        wm.addView(v, lp); label = v
+        v.text = (b?.getString("n") ?: "Dasar") + (sub?.let { " - " + it.getString("n") } ?: "")
     }
 
     private fun slider(to: LinearLayout, title: String, from: Int, max: Int, v: Int, set: (Int) -> Unit) {
-        val head = note("$title: $v")
+        val head = note("$title: $v", 12f)
         val bar = Slider(ui3).apply {
             valueFrom = from.toFloat(); valueTo = max.toFloat(); stepSize = 1f
             value = v.coerceIn(from, max).toFloat(); labelBehavior = LabelFormatter.LABEL_GONE
@@ -363,10 +380,11 @@ class OverlayService : Service() {
         }
         fun step(d: Int) { bar.value = (bar.value + d).coerceIn(bar.valueFrom, bar.valueTo) }
         val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        line.addView(head, LinearLayout.LayoutParams(dp(130), -2))
         line.addView(btn("Kurangi", R.drawable.ic_remove) { step(-1) })
         line.addView(bar, LinearLayout.LayoutParams(0, -2, 1f))
         line.addView(btn("Tambah", R.drawable.ic_add) { step(1) })
-        to.addView(head); to.addView(line)
+        to.addView(line)
     }
 
     private fun valueSlider(to: LinearLayout, mode: Int, v: Int, set: (Int) -> Unit) =
@@ -502,15 +520,15 @@ class OverlayService : Service() {
         side.addView(btn("Tutup", R.drawable.ic_close) { closePopup(); draw() })
 
         val root = LinearLayout(this).apply {
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(attr(M.attr.colorSurfaceContainer)) }
+            setPadding(dp(6), dp(8), dp(8), dp(8))
+            background = Skin.of(this@OverlayService, dp(16).toFloat())
         }
-        root.addView(side, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(10) })
+        root.addView(side, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(6) })
         root.addView(ScrollView(this).apply { addView(box) }, LinearLayout.LayoutParams(0, -1, 1f))
 
         val s = screen()
-        val lp = params((s.x * 0.7f).toInt(), (s.y * 0.9f).toInt())
-        lp.x = (s.x * 0.15f).toInt(); lp.y = (s.y * 0.05f).toInt()
+        val lp = params((s.x * 0.8f).toInt(), (s.y * 0.92f).toInt())
+        lp.x = (s.x * 0.1f).toInt(); lp.y = (s.y * 0.04f).toInt()
         // halaman nama preset butuh fokus supaya keyboard muncul
         if (pp >= 0) lp.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -559,18 +577,16 @@ class OverlayService : Service() {
 
     private fun draw() {
         panel.removeAllViews()
-        fun item(v: View) = panel.addView(v, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
-        val head = btn("Geser atau buka panel", if (active) R.drawable.ic_bolt else R.drawable.ic_app,
-            if (active) RED else GREY) {}
+        fun item(v: View) = panel.addView(v, LinearLayout.LayoutParams(-2, -2))
+        val head = btn("Geser atau buka panel", if (active) R.drawable.ic_bolt else R.drawable.ic_app) {}
         item(head)
         drag(head, panelLp, panel, { true }) { open = !open; draw() }
         drawRings(); drawLabel()
         if (editing) {
-            item(btn("Simpan", R.drawable.ic_check, BLUE) { savePositions(); draw(); showPopup() })
+            item(btn("Simpan", R.drawable.ic_check) { savePositions(); draw(); showPopup() })
             item(btn("Batal", R.drawable.ic_close) { discardMarkers(); draw(); showPopup() })
         } else if (open) {
-            item(btn(if (active) "Matikan" else "Aktifkan", if (active) R.drawable.ic_stop else R.drawable.ic_play,
-                if (active) RED else BLUE) { closePopup(); setActive(!active); draw() })
+            item(btn(if (active) "Matikan" else "Aktifkan", if (active) R.drawable.ic_stop else R.drawable.ic_play) { closePopup(); setActive(!active); draw() })
             val hidden = prefs.getBoolean("hide", false)
             item(btn(if (hidden) "Tampilkan tombol" else "Sembunyikan tombol",
                 if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye) {
@@ -591,7 +607,7 @@ class OverlayService : Service() {
         try { macro?.stop(); Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
         closePopup()
         markers.forEach { wm.removeView(it.view) }
-        rings.forEach { wm.removeView(it) }
+        rings.forEach { wm.removeView(it.first) }
         label?.let { wm.removeView(it) }
         wm.removeView(panel)
         super.onDestroy()
