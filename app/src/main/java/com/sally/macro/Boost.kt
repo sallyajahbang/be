@@ -5,9 +5,9 @@ import org.json.JSONObject
 
 // Mode Game: simpan nilai lama, terapkan, lalu kembalikan saat dimatikan
 object Boost {
-    val options = listOf("anim" to "Matikan animasi sistem", "hz" to "Kunci refresh rate tertinggi",
-        "dnd" to "Jangan ganggu (hanya prioritas)", "bright" to "Kunci kecerahan",
-        "power" to "Matikan hemat baterai")
+    val options = listOf("anim" to "No animations", "hz" to "Max refresh rate",
+        "dnd" to "Do not disturb", "bright" to "Lock brightness",
+        "power" to "Battery saver off")
 
     private fun changes(key: String, hz: Int): List<Triple<String, String, String>> = when (key) {
         "anim" -> listOf("window_animation_scale", "transition_animation_scale", "animator_duration_scale")

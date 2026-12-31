@@ -22,7 +22,7 @@ static double now(void) {
 static void emit(int type, int code, int val) {
     struct input_event e = {0};
     e.type = type; e.code = code; e.value = val;
-    if (write(out, &e, sizeof e) < 0) die("gagal menulis uinput");
+    if (write(out, &e, sizeof e) < 0) die("uinput write failed");
 }
 static void find_touch(void) {
     for (int i = 0; i < 32; i++) {
@@ -37,12 +37,12 @@ static void find_touch(void) {
         }
         close(fd);
     }
-    die("touchscreen tidak ditemukan / tidak bisa dibuka");
+    die("touchscreen not found");
 }
 static void make_virtual(void) {
     unsigned char keys[KEY_CNT / 8 + 1] = {0}, abs[ABS_CNT / 8 + 1] = {0};
     out = open("/dev/uinput", O_WRONLY);
-    if (out < 0) die("/dev/uinput ditolak");
+    if (out < 0) die("/dev/uinput denied");
     ioctl(in, EVIOCGBIT(EV_KEY, sizeof keys), keys);
     ioctl(in, EVIOCGBIT(EV_ABS, sizeof abs), abs);
     ioctl(out, UI_SET_EVBIT, EV_KEY);
@@ -54,12 +54,12 @@ static void make_virtual(void) {
         s.code = a;
         ioctl(in, EVIOCGABS(a), &s.absinfo);
         s.absinfo.value = 0;
-        if (ioctl(out, UI_ABS_SETUP, &s) < 0) die("abs setup gagal");
+        if (ioctl(out, UI_ABS_SETUP, &s) < 0) die("abs setup failed");
     }
     struct uinput_setup u = {0};
     u.id.bustype = BUS_VIRTUAL;
     strcpy(u.name, "sally-macro-touch");
-    if (ioctl(out, UI_DEV_SETUP, &u) < 0 || ioctl(out, UI_DEV_CREATE) < 0) die("uinput gagal dibuat");
+    if (ioctl(out, UI_DEV_SETUP, &u) < 0 || ioctl(out, UI_DEV_CREATE) < 0) die("uinput create failed");
 }
 // koordinat landscape (0..1) <-> koordinat mentah panel (portrait)
 static void to_raw(double lx, double ly, int *x, int *y) {
@@ -106,9 +106,9 @@ static void vmove(int slot, double lx, double ly, int id) {
 // argumen: flip aspek { T mode tx ty r px py nilai }... { P x y r nilai... | C induk x y r nilai... }...
 static double num(const char *a, double d) { return atoi(a) / d; }
 int main(int argc, char **argv) {
-    if (argc < 3) die("argumen kurang");
+    if (argc < 3) die("missing arguments");
     flip = atoi(argv[1]); aspect = num(argv[2], 1000);
-    int nb = 0, nt = 0;
+    int nb = 0, nt = 0, ip = -1, is = -1;
     for (int i = 3; i < argc;) {
         if (argv[i][0] == 'T' && i + 7 < argc && nt < 6 && !nb) {
             struct trig *t = &tr[nt];
@@ -124,7 +124,9 @@ int main(int argc, char **argv) {
             b->x = num(argv[i + 1], 1000); b->y = num(argv[i + 2], 1000); b->r = num(argv[i + 3], 1000);
             for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 4 + k], 1);
             i += 4 + nt;
-        } else die("argumen salah");
+        } else if (argv[i][0] == 'I' && i + 2 < argc) {
+            ip = atoi(argv[i + 1]); is = atoi(argv[i + 2]); i += 3;
+        } else die("bad argument");
     }
 
     find_touch();
@@ -141,7 +143,7 @@ int main(int argc, char **argv) {
     // tunggu semua jari diangkat supaya tidak ada sentuhan nyangkut
     unsigned char state[KEY_CNT / 8 + 1] = {0};
     while (ioctl(in, EVIOCGKEY(sizeof state), state) >= 0 && BIT_ON(state, BTN_TOUCH)) usleep(50000);
-    if (ioctl(in, EVIOCGRAB, 1) < 0) die("grab gagal");
+    if (ioctl(in, EVIOCGRAB, 1) < 0) die("grab failed");
     struct pollfd old = {in, POLLIN, 0};
     struct input_event skip;
     while (poll(&old, 1, 0) > 0 && read(in, &skip, sizeof skip) == sizeof skip) {}
@@ -152,16 +154,30 @@ int main(int argc, char **argv) {
 
     int slot = as.value, n = 0, cp = -1, cs = -1, np = 0, parent_at[30];
     for (int p = 0; p < nb; p++) if (bt[p].parent < 0) parent_at[np++] = p;
+    // pulihkan preset terakhir
+    if (ip >= 0 && ip < np) {
+        int set = parent_at[ip], order = 0;
+        cp = ip;
+        for (int q = 0; q < nb; q++)
+            if (bt[q].parent == ip && order++ == is) { set = q; cs = is; }
+        for (int k = 0; k < nt; k++) tr[k].val = bt[set].val[k];
+        printf("jalan %d %d\n", cp + 1, cs + 1); fflush(stdout);
+    }
     int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0}, held[32];
     double lx[32], ly[32];
     memset(held, 0, sizeof held);
     struct input_event frame[256];
-    double last = now();
+    double last = now(), beat = last;
     struct pollfd pf[2] = {{in, POLLIN, 0}, {0, POLLIN, 0}};
 
     for (;;) {
         int r = poll(pf, 2, 8);
-        if (r > 0 && pf[1].revents) break; // app mati
+        if (r > 0 && pf[1].revents) {
+            char hb[64];
+            if (read(0, hb, sizeof hb) <= 0) break; // app mati
+            beat = now();
+        }
+        if (now() - beat > 2) break; // app atau Shizuku macet: lepas layar
         if (r > 0 && pf[0].revents) {
             struct input_event e;
             if (read(in, &e, sizeof e) != sizeof e) break;

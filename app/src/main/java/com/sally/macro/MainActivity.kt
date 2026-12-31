@@ -22,20 +22,21 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences("boost", MODE_PRIVATE) }
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, MacroService::class.java.name))
-            .daemon(false).processNameSuffix("macro").version(5)
+            .daemon(false).processNameSuffix("macro").version(6)
     }
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b); refresh() }
         override fun onServiceDisconnected(n: ComponentName) { macro = null; refresh() }
     }
     private val received = Shizuku.OnBinderReceivedListener { refresh() }
+    private val dead = Shizuku.OnBinderDeadListener { runOnUiThread { finishAndRemoveTask() } }
     private val result = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
 
     private val pick = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) try {
             contentResolver.openInputStream(uri)!!.use { i -> Skin.file(this).outputStream().use { i.copyTo(it) } }
             applySkin()
-        } catch (e: Exception) { toast("Gambar tidak bisa dibuka") }
+        } catch (e: Exception) { toast("Cannot open image") }
     }
     private lateinit var page: ScrollView
 
@@ -48,6 +49,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(page)
         applySkin()
         Shizuku.addBinderReceivedListenerSticky(received)
+        Shizuku.addBinderDeadListener(dead)
         Shizuku.addRequestPermissionResultListener(result)
     }
 
@@ -55,6 +57,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         Shizuku.removeBinderReceivedListener(received)
+        Shizuku.removeBinderDeadListener(dead)
         Shizuku.removeRequestPermissionResultListener(result)
         if (macro != null && Shizuku.pingBinder()) Shizuku.unbindUserService(args, conn, false)
         super.onDestroy()
@@ -77,15 +80,15 @@ class MainActivity : AppCompatActivity() {
 
     // perintah shell tidak boleh jalan di main thread
     private fun work(job: (IMacro) -> String) {
-        val m = macro ?: return toast("Shizuku belum tersambung")
+        val m = macro ?: return toast("Shizuku not connected")
         busy = true; refresh()
         thread {
-            val msg = try { job(m) } catch (e: Exception) { "Gagal: ${e.message}" }
+            val msg = try { job(m) } catch (e: Exception) { "Failed: ${e.message}" }
             runOnUiThread { busy = false; toast(msg); refresh() }
         }
     }
 
-    private fun report(failed: Int, ok: String) = if (failed == 0) ok else "$failed perintah gagal di HP ini"
+    private fun report(failed: Int, ok: String) = if (failed == 0) ok else "$failed commands failed"
 
     private fun refresh() {
         val overlay = Settings.canDrawOverlays(this)
@@ -94,49 +97,49 @@ class MainActivity : AppCompatActivity() {
         if (allowed && macro == null) Shizuku.bindUserService(args, conn)
         root.removeAllViews()
 
-        card("Panel macro").apply {
-            if (!overlay) button("Beri izin overlay", R.drawable.ic_tune) {
+        card("Panel").apply {
+            if (!overlay) button("Allow overlay", R.drawable.ic_tune) {
                 startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             }
-            if (!running) addView(TextView(context).apply { text = "Buka Shizuku lalu tekan Start" })
-            else if (!allowed) button("Izinkan Shizuku", R.drawable.ic_check) { Shizuku.requestPermission(1) }
-            button("Tampilkan panel", R.drawable.ic_play, overlay && allowed) {
+            if (!running) addView(TextView(context).apply { text = "Start Shizuku first" })
+            else if (!allowed) button("Allow Shizuku", R.drawable.ic_check) { Shizuku.requestPermission(1) }
+            button("Open panel", R.drawable.ic_play, overlay && allowed) {
                 startForegroundService(Intent(context, OverlayService::class.java))
                 moveTaskToBack(true)
             }
-            button("Tutup panel", R.drawable.ic_close) { stopService(Intent(context, OverlayService::class.java)) }
+            button("Close panel", R.drawable.ic_close) { stopService(Intent(context, OverlayService::class.java)) }
         }
 
-        card("Tampilan").apply {
-            button("Pilih gambar latar", R.drawable.ic_add) { pick.launch("image/*") }
-            button("Hapus gambar latar", R.drawable.ic_delete, Skin.file(context).exists()) {
+        card("Look").apply {
+            button("Background", R.drawable.ic_add) { pick.launch("image/*") }
+            button("Remove background", R.drawable.ic_delete, Skin.file(context).exists()) {
                 Skin.file(context).delete(); applySkin(); refresh()
             }
         }
 
-        card("Mode Game").apply {
+        card("Game mode").apply {
             val on = Boost.isOn(prefs)
             for ((key, label) in Boost.options) addView(MaterialSwitch(context).apply {
                 text = label; isChecked = prefs.getBoolean(key, true); isEnabled = !on && !busy
                 setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean(key, c).apply() }
             })
-            button(if (on) "Matikan Mode Game" else "Aktifkan Mode Game", R.drawable.ic_bolt, macro != null && !busy) {
+            button(if (on) "Turn off" else "Turn on", R.drawable.ic_bolt, macro != null && !busy) {
                 @Suppress("DEPRECATION")
                 val hz = windowManager.defaultDisplay.supportedModes.maxOf { it.refreshRate }.toInt()
                 work { m ->
-                    if (on) report(Boost.disable(m, prefs), "Setelan dikembalikan")
-                    else report(Boost.enable(m, prefs, hz), "Mode Game aktif")
+                    if (on) report(Boost.disable(m, prefs), "Settings restored")
+                    else report(Boost.enable(m, prefs, hz), "Game mode on")
                 }
             }
         }
 
-        card("Tutup aplikasi").apply {
-            button("Pilih aplikasi", R.drawable.ic_add) { pickApps() }
+        card("Close apps").apply {
+            button("Choose apps", R.drawable.ic_add) { pickApps() }
             val picked = prefs.getStringSet("apps", emptySet())!!.toList()
-            button("Tutup ${picked.size} aplikasi", R.drawable.ic_stop, picked.isNotEmpty() && macro != null && !busy) {
+            button("Close ${picked.size}", R.drawable.ic_stop, picked.isNotEmpty() && macro != null && !busy) {
                 work { m ->
                     report(picked.count { m.shell(arrayOf("am", "force-stop", it)).startsWith("ERR:") },
-                        "Aplikasi ditutup")
+                        "Apps closed")
                 }
             }
         }
@@ -149,13 +152,13 @@ class MainActivity : AppCompatActivity() {
             .filter { it.first != packageName && it.first != "moe.shizuku.privileged.api" }
             .distinctBy { it.first }.sortedBy { it.second.lowercase() }
         val set = prefs.getStringSet("apps", emptySet())!!.toMutableSet()
-        MaterialAlertDialogBuilder(this).setTitle("Aplikasi yang akan ditutup")
+        MaterialAlertDialogBuilder(this).setTitle("Apps to close")
             .setBackground(Skin.of(this, 48f))
             .setMultiChoiceItems(apps.map { it.second }.toTypedArray(),
                 BooleanArray(apps.size) { apps[it].first in set }) { _, i, c ->
                 if (c) set.add(apps[i].first) else set.remove(apps[i].first)
             }
-            .setPositiveButton("Simpan") { _, _ -> prefs.edit().putStringSet("apps", set).apply(); refresh() }
-            .setNegativeButton("Batal", null).show()
+            .setPositiveButton("Save") { _, _ -> prefs.edit().putStringSet("apps", set).apply(); refresh() }
+            .setNegativeButton("Cancel", null).show()
     }
 }

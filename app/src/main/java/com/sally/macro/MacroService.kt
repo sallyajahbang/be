@@ -14,7 +14,7 @@ class MacroService : IMacro.Stub() {
         val p = try {
             ProcessBuilder(*args).redirectErrorStream(true).start()
         } catch (e: Exception) {
-            last = "tidak bisa menjalankan merger: ${e.message}"
+            last = "cannot start merger: ${e.message}"
             return
         }
         proc = p
@@ -22,11 +22,14 @@ class MacroService : IMacro.Stub() {
         thread {
             try { p.inputStream.bufferedReader().forEachLine { if (proc === p) last = it } } catch (_: Exception) {}
             // proses mati sendiri tanpa pesan error
-            if (proc === p && (last == "mulai" || last.startsWith("jalan"))) last = "proses berhenti"
+            if (proc === p && (last == "mulai" || last.startsWith("jalan"))) last = "process stopped"
         }
     }
     override fun stop() { val p = proc; proc = null; p?.destroy(); last = "idle" }
-    override fun status() = last
+    override fun status(): String {
+        try { proc?.outputStream?.apply { write(1); flush() } } catch (_: Exception) {}
+        return last
+    }
     override fun shell(args: Array<String>): String = try {
         val p = ProcessBuilder(*args).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText().trim()

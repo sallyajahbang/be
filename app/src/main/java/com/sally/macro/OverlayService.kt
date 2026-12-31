@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.content.*
 import android.text.*
 import com.google.android.material.checkbox.MaterialCheckBox
+import com.google.android.material.materialswitch.MaterialSwitch
 import android.content.res.ColorStateList
 import android.view.ContextThemeWrapper
 import com.google.android.material.R as M
@@ -62,7 +63,7 @@ class OverlayService : Service() {
 
     private val args by lazy {
         Shizuku.UserServiceArgs(ComponentName(packageName, MacroService::class.java.name))
-            .daemon(false).processNameSuffix("macro").version(5)
+            .daemon(false).processNameSuffix("macro").version(6)
     }
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b) }
@@ -73,18 +74,26 @@ class OverlayService : Service() {
     private val watch = object : Runnable {
         override fun run() {
             if (!active) return
-            val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service mati"
+            val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service stopped"
             if (st.startsWith("jalan")) {
                 val w = st.split(' ')
                 val np = (w.getOrNull(1)?.toIntOrNull() ?: 0) - 1
                 val ns = (w.getOrNull(2)?.toIntOrNull() ?: 0) - 1
-                if (np != curP || ns != curS) { curP = np; curS = ns; drawRings(); drawLabel() }
-            } else if (st != "mulai") { active = false; draw(); toast("Gagal: $st"); return }
+                if (np != curP || ns != curS) { curP = np; curS = ns; prefs.edit().putInt("p$cur", np).putInt("s$cur", ns).apply(); drawRings(); drawLabel() }
+            } else if (st != "mulai") { active = false; draw(); toast("Failed: $st"); return }
             ui.postDelayed(this, 30)
         }
     }
 
     private var lastRot = 0
+
+    // Shizuku mati: lepas layar, tutup panel dan aplikasi
+    private val shizukuDead = Shizuku.OnBinderDeadListener {
+        ui.post {
+            setActive(false); stopSelf()
+            ui.postDelayed({ android.os.Process.killProcess(android.os.Process.myPid()) }, 600)
+        }
+    }
 
     // tombol power = jalan keluar darurat kalau layar sentuh tidak merespons
     private val screenOff = object : BroadcastReceiver() {
@@ -113,7 +122,7 @@ class OverlayService : Service() {
         try {
             if (Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED)
                 Shizuku.bindUserService(args, conn)
-        } catch (e: Exception) { toast("Gagal menyambung Shizuku") }
+        } catch (e: Exception) { toast("Shizuku connection failed") }
     }
 
     override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
@@ -127,9 +136,9 @@ class OverlayService : Service() {
         super.onCreate()
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel("p", "Panel", NotificationManager.IMPORTANCE_LOW))
-        startForeground(1, Notification.Builder(this, "p").setContentTitle("Sally Macro aktif")
+        startForeground(1, Notification.Builder(this, "p").setContentTitle("Sally Macro running")
             .setSmallIcon(R.drawable.ic_app)
-            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Tutup panel",
+            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Close panel",
                 PendingIntent.getService(this, 0, Intent(this, OverlayService::class.java).setAction("stop"),
                     PendingIntent.FLAG_IMMUTABLE)).build())
             .build())
@@ -139,6 +148,7 @@ class OverlayService : Service() {
         migrate()
         if (presets.length() == 0) addPreset()
         cur = prefs.getInt("cur", 0).coerceIn(0, presets.length() - 1)
+        Shizuku.addBinderDeadListener(shizukuDead)
         bind()
         lastRot = wm.defaultDisplay.rotation
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotation, ui)
@@ -280,13 +290,13 @@ class OverlayService : Service() {
         markers.add(Marker(v, lp, obj, kx, ky))
     }
 
-    private val names = listOf("Tarik", "Beruntun", "Tap", "Tahan")
+    private val names = listOf("Pull", "Rapid", "Tap", "Hold")
 
     private fun showMarkers() {
         editing = true; drawRings()
         val m = presets.getJSONObject(cur); val t = m.getJSONArray("t").objects()
         t.forEachIndexed { i, g ->
-            if (tp < 0 || tp == i) marker("PEMICU\n${i + 1}", RED, g, "tx", "ty", size(g))
+            if (tp < 0 || tp == i) marker("TRIGGER\n${i + 1}", RED, g, "tx", "ty", size(g))
             if (tp == i) g.getJSONArray("a").objects().forEachIndexed { k, a ->
                 marker("${k + 1}\n${names[a.getInt("mode")]}", PINK, a, "px", "py")
             }
@@ -320,13 +330,12 @@ class OverlayService : Service() {
 
     private var tp = -1
     private var listing = true
-    private var help = false
 
     private fun btn(label: String, icon: Int, color: Int = GREY, text: Boolean = false, action: () -> Unit) =
         MaterialButton(ui3).apply {
             contentDescription = label; this.text = if (text) label else ""
             setTextColor(FG); backgroundTintList = ColorStateList.valueOf(color)
-            setIconResource(icon); iconTint = ColorStateList.valueOf(PINK)
+            if (icon != 0) setIconResource(icon); iconTint = ColorStateList.valueOf(PINK)
             iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START; iconPadding = if (text) dp(6) else 0
             textSize = 12f; iconSize = dp(18); insetTop = 0; insetBottom = 0
             minWidth = dp(36); minimumWidth = dp(36); minHeight = dp(36); minimumHeight = dp(36)
@@ -337,23 +346,72 @@ class OverlayService : Service() {
             setOnClickListener { action() }
         }
 
-    private fun note(t: String, size: Float = 14f) = TextView(ui3).apply {
-        text = t; textSize = size; setTextColor(FG); setPadding(dp(6), dp(4), dp(6), dp(4))
+    private fun note(t: String, size: Float = 13f) = TextView(ui3).apply {
+        text = t; textSize = size; setTextColor(FG); setPadding(dp(4), dp(2), dp(4), dp(2))
     }
 
-    // judul di kiri (melebar), tombol ikon di kanan
+    private fun card(to: LinearLayout) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(6), dp(8), dp(6))
+        background = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(0xCC1E2024.toInt()) }
+        to.addView(this, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+    }
+
+    // judul di kiri (ketuk = edit), ikon di kanan dengan jarak tetap
     private fun row(to: LinearLayout, title: String, vararg views: View) {
-        val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        r.addView(note(title), LinearLayout.LayoutParams(0, -2, 1f))
-        views.firstOrNull { it.contentDescription?.startsWith("Edit") == true || it.contentDescription == "Pakai dan edit" }
-            ?.let { edit -> r.getChildAt(0).setOnClickListener { edit.performClick() } }
-        views.forEach { r.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(2) }) }
+        val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(40) }
+        r.addView(note(title, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+        views.firstOrNull { it.contentDescription == "Edit" }
+            ?.let { e -> r.getChildAt(0).setOnClickListener { e.performClick() } }
+        views.forEach { r.addView(it, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) }) }
         to.addView(r)
     }
 
     private var pp = -1
+    private var page = 0
+    private var lastKey = ""
+    private var scroll: ScrollView? = null
+    private var cross: View? = null
 
     private fun refresh() { save(); showPopup() }
+
+    private fun drawCross() {
+        cross?.let { wm.removeView(it) }; cross = null
+        val s = screen()
+        if (!prefs.getBoolean("x_on", false) || editing || s.x < s.y) return
+        val v = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(Color.RED); setStroke(1, Color.WHITE)
+            }
+        }
+        val d = dp(prefs.getInt("x_size", 5))
+        val lp = params(d, d)
+        lp.gravity = Gravity.CENTER; lp.y = dp(prefs.getInt("x_y", 0))
+        lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        lp.alpha = 0.8f
+        wm.addView(v, lp); cross = v
+    }
+
+    private fun configs() = JSONArray(prefs.getString("configs", "[]"))
+
+    private fun saveConfig() {
+        val name = java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+        val c = JSONObject().put("n", name).put("data", presets.toString()).put("cur", cur)
+            .put("on", prefs.getBoolean("x_on", false)).put("y", prefs.getInt("x_y", 0))
+            .put("size", prefs.getInt("x_size", 5))
+        prefs.edit().putString("configs", configs().put(c).toString()).apply()
+    }
+
+    private fun loadConfig(c: JSONObject) {
+        presets = JSONArray(c.getString("data"))
+        cur = c.getInt("cur").coerceIn(0, presets.length() - 1)
+        val e = prefs.edit().putInt("cur", cur).putBoolean("x_on", c.getBoolean("on"))
+            .putInt("x_y", c.getInt("y")).putInt("x_size", c.getInt("size"))
+        for (i in 0 until 4) e.remove("p$i").remove("s$i")
+        e.apply()
+        tp = -1; pp = -1; sp = -1; listing = true
+        migrate()
+        toast("Config loaded")
+    }
 
     private fun drawLabel() {
         val v = label ?: TextView(this).apply {
@@ -368,92 +426,121 @@ class OverlayService : Service() {
         if (!active) return
         val b = presets.getJSONObject(cur).getJSONArray("p").optJSONObject(curP)
         val sub = b?.getJSONArray("s")?.optJSONObject(curS)
-        v.text = (b?.getString("n") ?: "Dasar") + (sub?.let { " - " + it.getString("n") } ?: "")
+        v.text = (b?.getString("n") ?: "Default") + (sub?.let { " - " + it.getString("n") } ?: "")
     }
 
     private fun slider(to: LinearLayout, title: String, from: Int, max: Int, v: Int, set: (Int) -> Unit) {
-        val head = note("$title: $v", 12f)
+        val head = note("$title  $v", 12f)
         val bar = Slider(ui3).apply {
             valueFrom = from.toFloat(); valueTo = max.toFloat(); stepSize = 1f
             value = v.coerceIn(from, max).toFloat(); labelBehavior = LabelFormatter.LABEL_GONE
-            addOnChangeListener { _, x, _ -> head.text = "$title: ${x.toInt()}"; set(x.toInt()); save() }
+            addOnChangeListener { _, x, _ -> head.text = "$title  ${x.toInt()}"; set(x.toInt()); save() }
         }
         fun step(d: Int) { bar.value = (bar.value + d).coerceIn(bar.valueFrom, bar.valueTo) }
         val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        line.addView(head, LinearLayout.LayoutParams(dp(130), -2))
-        line.addView(btn("Kurangi", R.drawable.ic_remove) { step(-1) })
+        line.addView(head, LinearLayout.LayoutParams(dp(90), -2))
+        line.addView(btn("Less", R.drawable.ic_remove) { step(-1) })
         line.addView(bar, LinearLayout.LayoutParams(0, -2, 1f))
-        line.addView(btn("Tambah", R.drawable.ic_add) { step(1) })
+        line.addView(btn("More", R.drawable.ic_add) { step(1) })
         to.addView(line)
     }
 
     private fun valueSlider(to: LinearLayout, mode: Int, v: Int, set: (Int) -> Unit) =
-        slider(to, if (mode == 0) "Kecepatan tarikan" else "Tembakan per detik",
-            1, if (mode == 0) 300 else 30, v, set)
+        slider(to, if (mode == 0) "Speed" else "Rate", 1, if (mode == 0) 300 else 30, v, set)
+
+    // hapus butuh dua ketukan
+    private fun trash(act: () -> Unit): MaterialButton {
+        var sure = false
+        lateinit var b: MaterialButton
+        b = btn("Delete", R.drawable.ic_delete) {
+            if (sure) act() else {
+                sure = true; b.backgroundTintList = ColorStateList.valueOf(RED); toast("Tap again to delete")
+            }
+        }
+        return b
+    }
 
     private fun showPopup() {
+        val key = "$page$listing$tp$pp$sp$cur"
+        val y = if (key == lastKey) scroll?.scrollY ?: 0 else 0
+        lastKey = key
         closePopup()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val m = presets.getJSONObject(cur)
         val t = m.getJSONArray("t"); val p = m.getJSONArray("p")
         if (tp >= t.length()) tp = -1
         if (pp >= p.length()) pp = -1
-        val full = actions(m).size >= 6
-        fun place() = btn("Atur posisi", R.drawable.ic_app, BLUE) { closePopup(); showMarkers(); draw() }
-        fun back() = btn("Kembali", R.drawable.ic_back) { if (sp >= 0) sp = -1 else { tp = -1; pp = -1 }; showPopup() }
-        fun addAction(a: JSONArray) = btn("Aksi", R.drawable.ic_add, text = true) {
-            if (actions(m).size >= 6) toast("Batas 6 aksi") else { a.put(newAction(a.length())); refresh() }
+        fun add(label: String, act: () -> Unit) = btn(label, R.drawable.ic_add, BLUE, action = act)
+        fun edit(act: () -> Unit) = btn("Edit", R.drawable.ic_edit, action = act)
+        fun place() = btn("Move on screen", R.drawable.ic_aim, BLUE) { closePopup(); showMarkers(); draw() }
+        fun back() = btn("Back", R.drawable.ic_back) {
+            if (sp >= 0) sp = -1 else if (tp >= 0 || pp >= 0) { tp = -1; pp = -1 } else listing = true
+            showPopup()
         }
-        if (help) {
-            box.addView(note("Satu pemicu bisa punya banyak aksi, semuanya jalan bersamaan.\n" +
-                "Tombol preset hanya mengganti sensitivitas aksi yang dipilih.\nDarurat: tekan tombol power."))
+        fun addAction(a: JSONArray) = add("Add action") {
+            if (actions(m).size >= 6) toast("Max 6 actions") else { a.put(newAction(a.length())); refresh() }
+        }
+        if (page == 1) {
+            row(box, "Crosshair")
+            val c = card(box)
+            c.addView(MaterialSwitch(ui3).apply {
+                text = "Show"; setTextColor(FG); isChecked = prefs.getBoolean("x_on", false)
+                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("x_on", on).apply(); drawCross() }
+            })
+            slider(c, "Up / Down", -150, 150, -prefs.getInt("x_y", 0)) { prefs.edit().putInt("x_y", -it).apply(); drawCross() }
+            slider(c, "Size", 2, 20, prefs.getInt("x_size", 5)) { prefs.edit().putInt("x_size", it).apply(); drawCross() }
+        } else if (page == 2) {
+            row(box, "Configs", btn("Save current", R.drawable.ic_save, BLUE, text = true) { saveConfig(); showPopup() })
+            val all = configs()
+            for (i in all.length() - 1 downTo 0) {
+                val c = all.getJSONObject(i)
+                row(card(box), c.getString("n"),
+                    btn("Load", R.drawable.ic_check, BLUE) { loadConfig(c); showPopup(); draw() },
+                    trash { all.remove(i); prefs.edit().putString("configs", all.toString()).apply(); showPopup() })
+            }
         } else if (listing) {
-            row(box, "Daftar makro")
+            row(box, "Profiles", add("New profile") {
+                if (presets.length() < 4) { addPreset(); showPopup() } else toast("Max 4 profiles")
+            })
             for (i in 0 until presets.length()) {
-                var sure = false
-                row(box, "Makro ${i + 1}" + if (i == cur) " (dipakai)" else "",
-                    btn("Pakai dan edit", R.drawable.ic_edit, BLUE) {
-                        cur = i; prefs.edit().putInt("cur", i).apply(); listing = false; showPopup()
-                    },
-                    btn("Hapus", R.drawable.ic_delete) {
-                        if (presets.length() == 1) toast("Minimal satu makro")
-                        else if (sure) { presets.remove(i); cur = 0; prefs.edit().putInt("cur", 0).apply(); refresh() }
-                        else { sure = true; toast("Ketuk lagi untuk menghapus") }
+                row(card(box), "Profile ${i + 1}" + if (i == cur) "  •" else "",
+                    edit { cur = i; prefs.edit().putInt("cur", i).apply(); listing = false; showPopup() },
+                    trash {
+                        if (presets.length() == 1) toast("Keep at least one") else {
+                            presets.remove(i); cur = 0; prefs.edit().putInt("cur", 0).apply(); refresh()
+                        }
                     })
             }
-            if (presets.length() < 4) box.addView(btn("Tambah makro", R.drawable.ic_add, text = true) { addPreset(); showPopup() })
         } else if (tp >= 0) {
             val g = t.getJSONObject(tp); val a = g.getJSONArray("a")
-            row(box, "Pemicu ${tp + 1}", back(), place())
-            slider(box, "Ukuran tombol", 6, 30, size(g)) { g.put("d", it) }
+            row(box, "Trigger ${tp + 1}", back(), place(), addAction(a))
+            slider(card(box), "Size", 6, 30, size(g)) { g.put("d", it) }
             a.objects().forEachIndexed { i, x ->
-                val mode = x.getInt("mode")
-                row(box, "Aksi ${i + 1}: ${names[mode]}", btn("Hapus aksi", R.drawable.ic_delete) {
-                    if (a.length() > 1) { a.remove(i); refresh() } else toast("Minimal satu aksi") })
+                val mode = x.getInt("mode"); val c = card(box)
+                row(c, "Action ${i + 1}", trash { if (a.length() > 1) { a.remove(i); refresh() } else toast("Keep at least one") })
                 val types = LinearLayout(this)
-                val icons = listOf(R.drawable.ic_down, R.drawable.ic_bolt, R.drawable.ic_play, R.drawable.ic_stop)
                 names.forEachIndexed { n, name ->
-                    types.addView(btn(name, icons[n], if (n == mode) BLUE else GREY) {
+                    types.addView(btn(name, 0, if (n == mode) BLUE else GREY, text = true) {
                         if (n != mode) {
                             x.put("mode", n).put("val", if (n == 1) 10 else 100)
                             p.objects().forEach { b -> b.getJSONObject("v").remove(x.getString("id"))
                                 b.getJSONArray("s").objects().forEach { it.getJSONObject("v").remove(x.getString("id")) } }
+                            refresh()
                         }
-                        refresh() },
-                        LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+                    }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
                 }
-                box.addView(types)
-                if (mode < 2) valueSlider(box, mode, x.getInt("val")) { x.put("val", it) }
+                c.addView(types)
+                if (mode < 2) valueSlider(c, mode, x.getInt("val")) { x.put("val", it) }
             }
-            box.addView(addAction(a))
         } else if (pp >= 0) {
             val parent = p.getJSONObject(pp); val subs = parent.getJSONArray("s")
             if (sp >= subs.length()) sp = -1
             val b = if (sp >= 0) subs.getJSONObject(sp) else parent
             val set = b.getJSONObject("v")
-            row(box, if (sp >= 0) "Tombol di ${parent.getString("n")}" else "Tombol preset", back(), place())
-            box.addView(EditText(ui3).apply {
-                setText(b.getString("n")); setTextColor(FG); setSingleLine()
+            row(box, if (sp >= 0) "${parent.getString("n")} stance" else "Preset", back(), place())
+            val head = card(box)
+            head.addView(EditText(ui3).apply {
+                setText(b.getString("n")); setTextColor(FG); textSize = 14f; setSingleLine()
                 filters = arrayOf(InputFilter.LengthFilter(12))
                 addTextChangedListener(object : TextWatcher {
                     override fun afterTextChanged(e: Editable) { b.put("n", e.toString()); save() }
@@ -461,91 +548,100 @@ class OverlayService : Service() {
                     override fun onTextChanged(c: CharSequence?, a: Int, n: Int, x: Int) {}
                 })
             })
-            slider(box, "Ukuran tombol", 6, 30, size(b)) { b.put("d", it) }
-            box.addView(note("Centang aksi yang sensitivitasnya diganti"))
+            slider(head, "Size", 6, 30, size(b)) { b.put("d", it) }
             t.objects().forEachIndexed { i, g ->
                 g.getJSONArray("a").objects().forEachIndexed { k, x ->
-                    val id = x.getString("id")
-                    if (x.getInt("mode") < 2) {
-                        box.addView(MaterialCheckBox(ui3).apply {
-                            text = "Pemicu ${i + 1}, aksi ${k + 1}: ${names[x.getInt("mode")]}"
+                    val id = x.getString("id"); val mode = x.getInt("mode")
+                    if (mode < 2) {
+                        val c = card(box)
+                        c.addView(MaterialCheckBox(ui3).apply {
+                            text = "T${i + 1} · A${k + 1} · ${names[mode]}"
                             setTextColor(FG); isChecked = set.has(id)
                             setOnCheckedChangeListener { _, on ->
                                 if (on) set.put(id, parent.getJSONObject("v").optInt(id, x.getInt("val"))) else set.remove(id)
                                 refresh()
                             }
                         })
-                        if (set.has(id)) valueSlider(box, x.getInt("mode"), set.getInt(id)) { set.put(id, it) }
+                        if (set.has(id)) valueSlider(c, mode, set.getInt(id)) { set.put(id, it) }
                     }
                 }
             }
             if (sp < 0) {
-                row(box, "Tombol tambahan (muncul saat preset ini aktif)")
-                subs.objects().forEachIndexed { i, c ->
-                    row(box, c.getString("n"), btn("Edit", R.drawable.ic_edit, BLUE) { sp = i; showPopup() },
-                        btn("Hapus", R.drawable.ic_delete) { subs.remove(i); refresh() })
+                row(box, "Stances")
+                subs.objects().forEachIndexed { i, s ->
+                    row(card(box), s.getString("n"), edit { sp = i; showPopup() }, trash { subs.remove(i); refresh() })
                 }
                 if (subs.length() < 4) {
-                    val add = LinearLayout(this)
-                    listOf("Jongkok", "Tiarap", "Lainnya").forEach { name ->
-                        add.addView(btn(name, R.drawable.ic_add, text = true) {
+                    val line = LinearLayout(this)
+                    listOf("Crouch", "Prone", "Custom").forEach { name ->
+                        line.addView(btn(name, R.drawable.ic_add, BLUE, text = true) {
                             subs.put(newButton(subs.length()).put("n", name).put("y", 0.3)); refresh()
-                        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+                        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
                     }
-                    box.addView(add)
+                    box.addView(line)
                 }
             }
         } else {
-            row(box, "Makro ${cur + 1}", btn("Daftar makro", R.drawable.ic_back) { listing = true; showPopup() }, place())
+            row(box, "Profile ${cur + 1}", back(), place())
+            row(box, "Triggers", add("New trigger") {
+                if (actions(m).size < 6) { t.put(newTrigger(t.length())); refresh() } else toast("Max 6 actions")
+            })
             t.objects().forEachIndexed { i, g ->
                 val a = g.getJSONArray("a")
-                row(box, "Pemicu ${i + 1} (${a.length()} aksi)\n" + a.objects().joinToString { names[it.getInt("mode")] },
-                    addAction(a),
-                    btn("Edit", R.drawable.ic_edit, BLUE) { tp = i; showPopup() },
-                    btn("Hapus", R.drawable.ic_delete) { t.remove(i); refresh() })
+                row(card(box), "${i + 1}   " + a.objects().joinToString(" + ") { names[it.getInt("mode")] },
+                    addAction(a), edit { tp = i; showPopup() }, trash { t.remove(i); refresh() })
             }
-            if (!full) box.addView(btn("Tambah pemicu", R.drawable.ic_add, text = true) { t.put(newTrigger(t.length())); refresh() })
-            row(box, "Tombol preset")
+            row(box, "Presets", add("New preset") {
+                if (p.length() < 6) { p.put(newButton(p.length())); refresh() } else toast("Max 6 presets")
+            })
             p.objects().forEachIndexed { i, b ->
-                row(box, b.getString("n"), btn("Edit", R.drawable.ic_edit, BLUE) { pp = i; showPopup() },
-                    btn("Hapus", R.drawable.ic_delete) { p.remove(i); refresh() })
+                row(card(box), b.getString("n"), edit { pp = i; showPopup() }, trash { p.remove(i); refresh() })
             }
-            if (p.length() < 6) box.addView(btn("Tambah preset", R.drawable.ic_add, text = true) { p.put(newButton(p.length())); refresh() })
         }
 
-        fun nav() { tp = -1; pp = -1; sp = -1; showPopup() }
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
-        side.addView(btn("Makro", R.drawable.ic_menu, if (help) GREY else BLUE) { help = false; listing = true; nav() })
-        side.addView(btn("Bantuan", R.drawable.ic_help, if (help) BLUE else GREY) { help = true; nav() })
-        side.addView(btn("Tutup", R.drawable.ic_close) { closePopup(); draw() })
+        listOf(R.drawable.ic_menu to "Profiles", R.drawable.ic_aim to "Crosshair", R.drawable.ic_save to "Configs")
+            .forEachIndexed { i, (icon, name) ->
+                side.addView(btn(name, icon, if (page == i) BLUE else GREY) {
+                    page = i; listing = true; tp = -1; pp = -1; sp = -1; showPopup()
+                }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(10) })
+            }
+        side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        side.addView(btn("Close", R.drawable.ic_close) { closePopup(); draw() })
 
         val root = LinearLayout(this).apply {
-            setPadding(dp(6), dp(8), dp(8), dp(8))
-            background = Skin.of(this@OverlayService, dp(16).toFloat())
+            setPadding(dp(10), dp(12), dp(12), dp(12))
+            background = Skin.of(this@OverlayService, dp(18).toFloat())
         }
-        root.addView(side, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(6) })
-        root.addView(ScrollView(this).apply { addView(box) }, LinearLayout.LayoutParams(0, -1, 1f))
+        root.addView(side, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(12) })
+        val sv = ScrollView(this).apply { addView(box) }
+        root.addView(sv, LinearLayout.LayoutParams(0, -1, 1f))
+        scroll = sv; sv.post { sv.scrollTo(0, y) }
 
         val s = screen()
-        val lp = params((s.x * 0.8f).toInt(), (s.y * 0.92f).toInt())
-        lp.x = (s.x * 0.1f).toInt(); lp.y = (s.y * 0.04f).toInt()
+        val lp = params((s.x * 0.7f).toInt(), (s.y * 0.92f).toInt())
+        lp.x = (s.x * 0.15f).toInt(); lp.y = (s.y * 0.04f).toInt()
         // halaman nama preset butuh fokus supaya keyboard muncul
-        if (pp >= 0) lp.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+        if (page == 0 && pp >= 0) lp.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         popup = root
         wm.addView(root, lp)
-        drawRings()
+        drawRings(); drawCross()
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
 
     private fun setActive(on: Boolean) {
-        if (!Shizuku.pingBinder()) return toast("Server Shizuku mati, jalankan lagi")
-        val m = macro ?: run { bind(); return toast("Menyambung ulang, tekan lagi") }
+        if (!on) {
+            active = false; ui.removeCallbacks(watch)
+            try { macro?.stop() } catch (_: RemoteException) {}
+            return
+        }
+        if (!Shizuku.pingBinder()) return toast("Shizuku is not running")
+        val m = macro ?: run { bind(); return toast("Reconnecting, tap again") }
         try {
-            if (!on) { active = false; m.stop(); return }
             val rot = wm.defaultDisplay.rotation
-            if (rot != Surface.ROTATION_90 && rot != Surface.ROTATION_270) return toast("Putar HP ke landscape dulu")
+            if (rot != Surface.ROTATION_90 && rot != Surface.ROTATION_270) return toast("Rotate to landscape")
             val s = screen()
             val a = mutableListOf(applicationInfo.nativeLibraryDir + "/libmerger.so",
                 if (rot == Surface.ROTATION_270) "1" else "0", "${s.x * 1000 / s.y}")
@@ -566,41 +662,44 @@ class OverlayService : Service() {
                     a += listOf("C", "$i", pm(it, "x"), pm(it, "y"), radius(it)) + vals(it.getJSONObject("v"))
                 }
             }
-            curP = -1; curS = -1
+            curP = prefs.getInt("p$cur", -1); curS = prefs.getInt("s$cur", -1)
+            a += listOf("I", "$curP", "$curS")
             m.start(a.toTypedArray())
             active = true
-            toast("Macro aktif. Lepas semua jari sebentar")
+            toast("Macro on. Lift all fingers")
             ui.removeCallbacks(watch)
-            ui.postDelayed(watch, 1500)
-        } catch (e: RemoteException) { active = false; macro = null; toast("Service terputus") }
+            ui.postDelayed(watch, 200)
+        } catch (e: RemoteException) { active = false; macro = null; toast("Service disconnected") }
     }
 
     private fun draw() {
         panel.removeAllViews()
         fun item(v: View) = panel.addView(v, LinearLayout.LayoutParams(-2, -2))
-        val head = btn("Geser atau buka panel", if (active) R.drawable.ic_bolt else R.drawable.ic_app) {}
+        val head = btn("Menu", if (active) R.drawable.ic_bolt else R.drawable.ic_app) {}
         item(head)
         drag(head, panelLp, panel, { true }) { open = !open; draw() }
-        drawRings(); drawLabel()
+        drawRings(); drawLabel(); drawCross()
         if (editing) {
-            item(btn("Simpan", R.drawable.ic_check) { savePositions(); draw(); showPopup() })
-            item(btn("Batal", R.drawable.ic_close) { discardMarkers(); draw(); showPopup() })
+            item(btn("Save", R.drawable.ic_check) { savePositions(); draw(); showPopup() })
+            item(btn("Cancel", R.drawable.ic_close) { discardMarkers(); draw(); showPopup() })
         } else if (open) {
-            item(btn(if (active) "Matikan" else "Aktifkan", if (active) R.drawable.ic_stop else R.drawable.ic_play) { closePopup(); setActive(!active); draw() })
+            item(btn(if (active) "Stop" else "Start", if (active) R.drawable.ic_stop else R.drawable.ic_play) { closePopup(); setActive(!active); draw() })
             val hidden = prefs.getBoolean("hide", false)
-            item(btn(if (hidden) "Tampilkan tombol" else "Sembunyikan tombol",
+            item(btn(if (hidden) "Show buttons" else "Hide buttons",
                 if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye) {
                 prefs.edit().putBoolean("hide", !hidden).apply(); draw()
             })
-            item(btn("Edit makro", R.drawable.ic_tune) {
-                if (screen().x < screen().y) toast("Putar HP ke landscape dulu")
+            item(btn("Editor", R.drawable.ic_tune) {
+                if (screen().x < screen().y) toast("Rotate to landscape")
                 else { if (active) setActive(false); draw(); showPopup() }
             })
-            item(btn("Tutup panel", R.drawable.ic_close) { stopSelf() })
+            item(btn("Close panel", R.drawable.ic_close) { stopSelf() })
         }
     }
 
     override fun onDestroy() {
+        Shizuku.removeBinderDeadListener(shizukuDead)
+        cross?.let { wm.removeView(it) }
         ui.removeCallbacks(watch)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotation)
         unregisterReceiver(screenOff)
