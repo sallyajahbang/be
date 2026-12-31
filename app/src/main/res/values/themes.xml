@@ -1,3 +1,17 @@
 <resources>
-  <style name="Theme.Sally" parent="Theme.Material3.Dark.NoActionBar"/>
+  <style name="Theme.Sally" parent="Theme.Material3.Dark.NoActionBar">
+    <item name="colorPrimary">#FFB0C8</item>
+    <item name="colorOnPrimary">#5E1133</item>
+    <item name="colorPrimaryContainer">#8E2A55</item>
+    <item name="colorOnPrimaryContainer">#FFD9E2</item>
+    <item name="colorSecondary">#E3BDC6</item>
+    <item name="colorSecondaryContainer">#5A3F47</item>
+    <item name="colorOnSecondaryContainer">#FFD9E2</item>
+    <item name="android:colorBackground">#191113</item>
+    <item name="colorSurface">#191113</item>
+    <item name="colorSurfaceContainer">#261D20</item>
+    <item name="colorSurfaceContainerHigh">#31282A</item>
+    <item name="colorSurfaceContainerHighest">#3C3235</item>
+    <item name="colorOutline">#9E8C90</item>
+  </style>
 </resources>

@@ -73,10 +73,10 @@ static void to_land(int x, int y, double *lx, double *ly) {
 }
 
 struct trig { int mode, finger, down, done; double tx, ty, r, px, py, val, cur, next; };
-struct button { double x, y, r, val[6]; };
+struct button { int parent; double x, y, r, val[6]; };
 static double aspect;
 static struct trig tr[6];
-static struct button bt[6];
+static struct button bt[30];
 
 static int near(double x, double y, double a, double b, double r) { return hypot((x - a) * aspect, y - b) < r; }
 // tekanan/ukuran sentuh: tanpa ini tekanan 0 dianggap hover
@@ -103,7 +103,7 @@ static void vmove(int slot, double lx, double ly, int id) {
     emit(EV_ABS, ABS_MT_POSITION_Y, y);
 }
 
-// argumen: flip aspek { T mode tx ty r px py nilai }... { P x y r nilai-per-aksi... }...
+// argumen: flip aspek { T mode tx ty r px py nilai }... { P x y r nilai... | C induk x y r nilai... }...
 static double num(const char *a, double d) { return atoi(a) / d; }
 int main(int argc, char **argv) {
     if (argc < 3) die("argumen kurang");
@@ -114,12 +114,15 @@ int main(int argc, char **argv) {
             struct trig *t = &tr[nt];
             t->finger = nt++; t->mode = atoi(argv[i + 1]);
             t->tx = num(argv[i + 2], 1000); t->ty = num(argv[i + 3], 1000); t->r = num(argv[i + 4], 1000);
-            t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 100);
+            t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 1);
             i += 8;
-        } else if (argv[i][0] == 'P' && i + 3 + nt < argc && nb < 6) {
+        } else if ((argv[i][0] == 'P' || argv[i][0] == 'C') && nb < 30
+                   && i + 3 + nt + (argv[i][0] == 'C') < argc) {
             struct button *b = &bt[nb++];
+            b->parent = -1;
+            if (argv[i][0] == 'C') b->parent = atoi(argv[++i]);
             b->x = num(argv[i + 1], 1000); b->y = num(argv[i + 2], 1000); b->r = num(argv[i + 3], 1000);
-            for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 4 + k], 100);
+            for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 4 + k], 1);
             i += 4 + nt;
         } else die("argumen salah");
     }
@@ -145,9 +148,10 @@ int main(int argc, char **argv) {
     ioctl(in, EVIOCGABS(ABS_MT_SLOT), &as);
     emit(EV_ABS, ABS_MT_SLOT, as.value);
     emit(EV_SYN, SYN_REPORT, 0);
-    puts("jalan 0"); fflush(stdout);
+    puts("jalan 0 0"); fflush(stdout);
 
-    int slot = as.value, n = 0;
+    int slot = as.value, n = 0, cp = -1, cs = -1, np = 0, parent_at[30];
+    for (int p = 0; p < nb; p++) if (bt[p].parent < 0) parent_at[np++] = p;
     int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0}, held[32];
     double lx[32], ly[32];
     memset(held, 0, sizeof held);
@@ -174,11 +178,24 @@ int main(int argc, char **argv) {
             for (int i = 0; i < 32; i++) if (fresh[i]) {
                 fresh[i] = 0; held[i] = 1;
                 to_land(sx[i], sy[i], &lx[i], &ly[i]); // posisi awal sentuhan
-                for (int p = 0; p < nb; p++)
-                    if (near(lx[i], ly[i], bt[p].x, bt[p].y, bt[p].r)) {
-                        for (int k = 0; k < nt; k++) tr[k].val = bt[p].val[k];
-                        printf("jalan %d\n", p + 1); fflush(stdout);
-                    }
+                int pn = 0, hit = -1, set = -1;
+                for (int p = 0; p < nb; p++) {
+                    int top_button = bt[p].parent < 0, idx = top_button ? pn++ : bt[p].parent;
+                    if (!top_button && idx != cp) continue;
+                    if (near(lx[i], ly[i], bt[p].x, bt[p].y, bt[p].r)) { hit = p; break; }
+                }
+                if (hit < 0) continue;
+                if (bt[hit].parent < 0) {
+                    for (int q = 0; q < np; q++) if (parent_at[q] == hit) cp = q;
+                    cs = -1; set = hit;
+                } else {
+                    int order = 0;
+                    for (int q = 0; q < hit; q++) if (bt[q].parent == cp) order++;
+                    // ketuk lagi = kembali berdiri (nilai preset induk)
+                    if (cs == order) { cs = -1; set = parent_at[cp]; } else { cs = order; set = hit; }
+                }
+                for (int k = 0; k < nt; k++) tr[k].val = bt[set].val[k];
+                printf("jalan %d %d\n", cp + 1, cs + 1); fflush(stdout);
             }
         }
         if (n) continue;
@@ -192,7 +209,7 @@ int main(int argc, char **argv) {
             for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
             // mode 0 = geser, 1 = rapid fire, 2 = tap sekali, 3 = tahan
             if (!on && !g->down) g->done = 0;
-            double half = 0.5 / (4 + g->val * 16);
+            double half = 0.5 / (g->val < 1 ? 1 : g->val);
             // jadwal berbasis waktu sebelumnya agar kecepatan rata-rata sesuai label
             double base = t - g->next > half ? t : g->next;
             if (on && !g->down && !g->done && t >= g->next) {
@@ -208,7 +225,7 @@ int main(int argc, char **argv) {
                 g->down = 0; wrote = 1;
                 g->next = g->mode == 1 ? base + half : t + 0.02;
             } else if (g->down && g->mode == 0) {
-                g->cur += (0.1 + g->val * 1.5) * dt;
+                g->cur += g->val * 0.005 * dt;
                 vmove(v, g->px, g->cur, 0); wrote = 1;
             }
         }

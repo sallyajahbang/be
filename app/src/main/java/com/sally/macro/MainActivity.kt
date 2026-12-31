@@ -9,7 +9,6 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.color.DynamicColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import rikka.shizuku.Shizuku
@@ -32,7 +31,6 @@ class MainActivity : AppCompatActivity() {
     private val result = Shizuku.OnRequestPermissionResultListener { _, _ -> refresh() }
 
     override fun onCreate(s: Bundle?) {
-        DynamicColors.applyToActivityIfAvailable(this)
         super.onCreate(s)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 40, 40, 40) }
         setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(root) })
