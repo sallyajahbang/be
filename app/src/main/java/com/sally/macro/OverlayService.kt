@@ -75,6 +75,8 @@ class OverlayService : Service() {
             if (!active) return
             // jangan kirim detak lagi kalau Shizuku sudah mati
             if (!Shizuku.pingBinder()) { setActive(false); draw(); return }
+            // koordinat hanya berlaku untuk rotasi awal: portrait atau terbalik = matikan
+            if (wm.defaultDisplay.rotation != runRot) { setActive(false); draw(); return }
             val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service stopped"
             if (st.startsWith("jalan")) {
                 val w = st.split(' ')
@@ -87,6 +89,7 @@ class OverlayService : Service() {
     }
 
     private var lastRot = 0
+    private var runRot = 0 // rotasi saat macro diaktifkan
 
     // Shizuku mati: lepas layar, tutup panel dan aplikasi
     private val shizukuDead = Shizuku.OnBinderDeadListener {
@@ -110,7 +113,7 @@ class OverlayService : Service() {
             val rot = wm.defaultDisplay.rotation
             if (id != Display.DEFAULT_DISPLAY || rot == lastRot) return
             lastRot = rot
-            closePopup()
+            destroyPopup()
             // posisi penanda tidak berlaku lagi, buang tanpa disimpan
             markers.forEach { wm.removeView(it.view) }
             markers.clear(); editing = false
@@ -847,6 +850,7 @@ class OverlayService : Service() {
             }
             curP = prefs.getInt("p$cur", -1); curS = prefs.getInt("s$cur", -1)
             a += listOf("I", "$curP", "$curS")
+            runRot = rot
             m.start(a.toTypedArray())
             active = true
             toast("Macro on. Lift all fingers")

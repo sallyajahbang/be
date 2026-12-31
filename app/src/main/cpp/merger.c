@@ -251,10 +251,12 @@ int main(int argc, char **argv) {
         last = t;
         int wrote = 0;
         unsigned freed = 0;
+        int live = t - beat < 0.5; // app diam (hang): lepas jari virtual, hanya teruskan sentuhan asli
         for (int k = 0; k < nt; k++) {
             struct trig *g = &tr[k];
             int on = 0;
-            for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
+            if (!live) { g->pending = 0; g->fire = 0; }
+            for (int i = 0; i < 32; i++) if (live && held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
             // 0 geser, 1 rapid, 2 tap, 3 tahan, 4 tap saat tekan dan lepas, 5 tap berurutan
             int tap = g->mode == 2 || g->mode >= 4, edge = on && !g->was, fall = !on && g->was;
             g->was = on;
