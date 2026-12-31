@@ -66,7 +66,7 @@ class OverlayService : Service() {
             .daemon(false).processNameSuffix("macro").version(6)
     }
     private val conn = object : ServiceConnection {
-        override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b) }
+        override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b); if (prefs.getBoolean("fx_on", false)) updateFx() }
         override fun onServiceDisconnected(n: ComponentName) { macro = null; active = false; draw() }
     }
 
@@ -393,13 +393,42 @@ class OverlayService : Service() {
         wm.addView(v, lp); cross = v
     }
 
+    // filter warna seluruh layar lewat SurfaceFlinger
+    private val applyFx = Runnable {
+        val m = macro ?: return@Runnable
+        val on = prefs.getBoolean("fx_on", false)
+        val args = mutableListOf("service", "call", "SurfaceFlinger", "1015", "i32", if (on) "1" else "0")
+        if (on) {
+            val sat = prefs.getInt("fx_sat", 130) / 100f
+            val con = prefs.getInt("fx_con", 105) / 100f
+            val off = (1 - con) / 2 + prefs.getInt("fx_lift", 3) / 100f
+            val lum = floatArrayOf(0.213f, 0.715f, 0.072f)
+            for (col in 0..3) for (rw in 0..3) {
+                val v = when {
+                    col < 3 && rw < 3 -> ((1 - sat) * lum[col] + (if (col == rw) sat else 0f)) * con
+                    col == 3 && rw < 3 -> off
+                    col == 3 && rw == 3 -> 1f
+                    else -> 0f
+                }
+                args += "f"; args += v.toString()
+            }
+        }
+        val out = try { m.shell(args.toTypedArray()) } catch (_: RemoteException) { "ERR:" }
+        if (out.startsWith("ERR:") || out.contains("Not permitted") || out.contains("ffffff"))
+            toast("Screen filter not supported on this phone")
+    }
+
+    private fun updateFx() { ui.removeCallbacks(applyFx); ui.postDelayed(applyFx, 250) }
+
     private fun configs() = JSONArray(prefs.getString("configs", "[]"))
 
     private fun saveConfig() {
         val name = java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         val c = JSONObject().put("n", name).put("data", presets.toString()).put("cur", cur)
             .put("on", prefs.getBoolean("x_on", false)).put("y", prefs.getInt("x_y", 0))
-            .put("size", prefs.getInt("x_size", 5))
+            .put("size", prefs.getInt("x_size", 5)).put("fx", prefs.getBoolean("fx_on", false))
+            .put("sat", prefs.getInt("fx_sat", 130)).put("lift", prefs.getInt("fx_lift", 3))
+            .put("con", prefs.getInt("fx_con", 105))
         prefs.edit().putString("configs", configs().put(c).toString()).apply()
     }
 
@@ -409,7 +438,10 @@ class OverlayService : Service() {
         val e = prefs.edit().putInt("cur", cur).putBoolean("x_on", c.getBoolean("on"))
             .putInt("x_y", c.getInt("y")).putInt("x_size", c.getInt("size"))
         for (i in 0 until 4) e.remove("p$i").remove("s$i")
+        e.putBoolean("fx_on", c.optBoolean("fx")).putInt("fx_sat", c.optInt("sat", 130))
+            .putInt("fx_lift", c.optInt("lift", 3)).putInt("fx_con", c.optInt("con", 105))
         e.apply()
+        updateFx()
         tp = -1; pp = -1; sp = -1; listing = true
         migrate()
         toast("Config loaded")
@@ -482,7 +514,19 @@ class OverlayService : Service() {
         fun addAction(a: JSONArray) = add("Add action") {
             if (actions(m).size >= 6) toast("Max 6 actions") else { a.put(newAction(a.length())); refresh() }
         }
-        if (page == 1) {
+        if (page == 3) {
+            row(box, "Screen filter")
+            val c = card(box)
+            c.addView(MaterialSwitch(ui3).apply {
+                text = "Enable"; setTextColor(FG); isChecked = prefs.getBoolean("fx_on", false)
+                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("fx_on", on).apply(); updateFx() }
+            })
+            fun fx(title: String, key: String, from: Int, to: Int, def: Int) =
+                slider(c, title, from, to, prefs.getInt(key, def)) { prefs.edit().putInt(key, it).apply(); updateFx() }
+            fx("Color", "fx_sat", 100, 200, 130)
+            fx("Bright", "fx_lift", 0, 15, 3)
+            fx("Contrast", "fx_con", 90, 130, 105)
+        } else if (page == 1) {
             row(box, "Crosshair")
             val c = card(box)
             c.addView(MaterialSwitch(ui3).apply {
@@ -602,7 +646,8 @@ class OverlayService : Service() {
         }
 
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
-        listOf(R.drawable.ic_menu to "Profiles", R.drawable.ic_aim to "Crosshair", R.drawable.ic_save to "Configs")
+        listOf(R.drawable.ic_menu to "Profiles", R.drawable.ic_aim to "Crosshair", R.drawable.ic_save to "Configs",
+            R.drawable.ic_eye to "Filter")
             .forEachIndexed { i, (icon, name) ->
                 side.addView(btn(name, icon, if (page == i) BLUE else GREY) {
                     page = i; listing = true; tp = -1; pp = -1; sp = -1; showPopup()
@@ -701,6 +746,11 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         Shizuku.removeBinderDeadListener(shizukuDead)
+        // kembalikan warna layar saat panel ditutup
+        ui.removeCallbacks(applyFx)
+        if (prefs.getBoolean("fx_on", false)) try {
+            macro?.shell(arrayOf("service", "call", "SurfaceFlinger", "1015", "i32", "0"))
+        } catch (_: RemoteException) {}
         cross?.let { wm.removeView(it) }
         ui.removeCallbacks(watch)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotation)
