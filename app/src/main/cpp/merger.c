@@ -93,8 +93,8 @@ static double aspect;
 static struct trig *tr;
 static struct button *bt, *sw; // sw = tombol ganti senjata
 
-// area kotak: r = setengah sisi
-static int near(double x, double y, double a, double b, double r) { return fabs((x - a) * aspect) < r && fabs(y - b) < r; }
+// area bulat: r = jari-jari
+static int near(double x, double y, double a, double b, double r) { return hypot((x - a) * aspect, y - b) < r; }
 // tekanan/ukuran sentuh: tanpa ini tekanan 0 dianggap hover
 static const int contact[] = {ABS_MT_PRESSURE, ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR};
 static int contact_val[3], next_id;

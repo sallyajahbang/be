@@ -16,5 +16,8 @@
       android:exported="false" android:grantUriPermissions="true">
       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/paths"/>
     </provider>
+    <activity android:name=".RecordActivity" android:theme="@android:style/Theme.Translucent.NoTitleBar"
+        android:excludeFromRecents="true" android:taskAffinity="" android:exported="false"/>
+    <service android:name=".RecorderService" android:foregroundServiceType="mediaProjection" android:exported="false"/>
   </application>
 </manifest>

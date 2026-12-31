@@ -131,48 +131,5 @@ class MainActivity : AppCompatActivity() {
             button("Import .json", R.drawable.ic_add) { pickConfig.launch("*/*") }
         }
 
-        card("Game mode").apply {
-            val on = Boost.isOn(prefs)
-            for ((key, label) in Boost.options) addView(MaterialSwitch(context).apply {
-                text = label; isChecked = prefs.getBoolean(key, true); isEnabled = !on && !busy
-                setOnCheckedChangeListener { _, c -> prefs.edit().putBoolean(key, c).apply() }
-            })
-            button(if (on) "Turn off" else "Turn on", R.drawable.ic_bolt, macro != null && !busy) {
-                @Suppress("DEPRECATION")
-                val hz = windowManager.defaultDisplay.supportedModes.maxOf { it.refreshRate }.toInt()
-                work { m ->
-                    if (on) report(Boost.disable(m, prefs), "Settings restored")
-                    else report(Boost.enable(m, prefs, hz), "Game mode on")
-                }
-            }
-        }
-
-        card("Close apps").apply {
-            button("Choose apps", R.drawable.ic_add) { pickApps() }
-            val picked = prefs.getStringSet("apps", emptySet())!!.toList()
-            button("Close ${picked.size}", R.drawable.ic_stop, picked.isNotEmpty() && macro != null && !busy) {
-                work { m ->
-                    report(picked.count { m.shell(arrayOf("am", "force-stop", it)).startsWith("ERR:") },
-                        "Apps closed")
-                }
-            }
-        }
-    }
-
-    private fun pickApps() {
-        val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = packageManager.queryIntentActivities(main, 0)
-            .map { it.activityInfo.packageName to it.loadLabel(packageManager).toString() }
-            .filter { it.first != packageName && it.first != "moe.shizuku.privileged.api" }
-            .distinctBy { it.first }.sortedBy { it.second.lowercase() }
-        val set = prefs.getStringSet("apps", emptySet())!!.toMutableSet()
-        MaterialAlertDialogBuilder(this).setTitle("Apps to close")
-            .setBackground(Skin.of(this, 48f))
-            .setMultiChoiceItems(apps.map { it.second }.toTypedArray(),
-                BooleanArray(apps.size) { apps[it].first in set }) { _, i, c ->
-                if (c) set.add(apps[i].first) else set.remove(apps[i].first)
-            }
-            .setPositiveButton("Save") { _, _ -> prefs.edit().putStringSet("apps", set).apply(); refresh() }
-            .setNegativeButton("Cancel", null).show()
     }
 }

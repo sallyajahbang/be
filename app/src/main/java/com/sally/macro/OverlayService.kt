@@ -65,7 +65,7 @@ class OverlayService : Service() {
             .daemon(false).processNameSuffix("macro").version(6)
     }
     private val conn = object : ServiceConnection {
-        override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b) }
+        override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b); drawFps() }
         override fun onServiceDisconnected(n: ComponentName) { macro = null; active = false; draw() }
     }
 
@@ -163,6 +163,7 @@ class OverlayService : Service() {
         Shizuku.addBinderDeadListener(shizukuDead)
         bind()
         lastRot = wm.defaultDisplay.rotation
+        redraw = { draw() }
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotation, ui)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         panel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -266,6 +267,11 @@ class OverlayService : Service() {
     private val rings = mutableListOf<Triple<View, Int, Int>>() // view, preset induk (-1 = selalu tampil)
     private var ringKey = ""
 
+    companion object { var redraw: (() -> Unit)? = null }
+
+    // sembunyikan semua overlay saat merekam layar penuh
+    private val hideAll get() = RecorderService.running && prefs.getBoolean("hide_rec", Build.VERSION.SDK_INT < 34)
+
     private fun drawRings() {
         val s = screen()
         val key = "$presets${s.x}x${s.y}"
@@ -275,7 +281,7 @@ class OverlayService : Service() {
             fun ring(o: JSONObject, kx: String, ky: String, label: String, group: Int, parent: Int) {
                 val v = TextView(this).apply {
                     text = label; textSize = 9f; setTextColor(PINK); gravity = Gravity.CENTER; visibility = View.GONE
-                    background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat()) }
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat()) }
                 }
                 val d = s.y * size(o) / 100
                 val lp = params(d, d)
@@ -295,7 +301,7 @@ class OverlayService : Service() {
                 }
             }
         }
-        val show = !prefs.getBoolean("hide", false) && !editing && popup?.visibility != View.VISIBLE && s.x > s.y
+        val show = !hideAll && !prefs.getBoolean("hide", false) && !editing && popup?.visibility != View.VISIBLE && s.x > s.y
         for ((v, group, parent) in rings)
             v.visibility = if (show && (group < 0 || group == cur && (parent < 0 || !active || parent == curP)))
                 View.VISIBLE else View.GONE
@@ -338,7 +344,7 @@ class OverlayService : Service() {
         }
         for ((v, group, index) in rings) {
             val (x, y, r) = v.tag as DoubleArray
-            val hit = points.any { abs((it.first - x) * aspect) < r && abs(it.second - y) < r }
+            val hit = points.any { kotlin.math.hypot((it.first - x) * aspect, it.second - y) < r }
             (v.background as GradientDrawable).setColor(if (hit) 0xCCFF5A5F.toInt()
                 else if (group < 0 && index == cur) 0x66FF5A5F else Color.TRANSPARENT)
         }
@@ -411,7 +417,7 @@ class OverlayService : Service() {
         val v = TextView(this).apply {
             text = label; textSize = 9f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                cornerRadius = dp(6).toFloat(); setColor(if (obj === sel) 0x66FF5A5F else 0x33000000)
+                shape = GradientDrawable.OVAL; setColor(if (obj === sel) 0x66FF5A5F else 0x33000000)
                 setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat())
             }
         }
@@ -555,7 +561,7 @@ class OverlayService : Service() {
     private fun drawCross() {
         cross?.let { wm.removeView(it) }; cross = null
         val s = screen()
-        if (!prefs.getBoolean("x_on", false) || editing || s.x < s.y) return
+        if (hideAll || !prefs.getBoolean("x_on", false) || editing || s.x < s.y) return
         val v = CrossView(this, prefs.getInt("x_shape", 0))
         val d = dp(prefs.getInt("x_size", 12))
         val lp = params(d, d)
@@ -566,6 +572,53 @@ class OverlayService : Service() {
     }
 
     private fun configDir() = java.io.File(filesDir, "configs").apply { mkdirs() }
+
+    private var fpsView: TextView? = null
+    private var lastFrames = -1L
+    private var lastTime = 0L
+
+    private fun timestats(vararg args: String) = try {
+        macro?.shell(arrayOf("dumpsys", "SurfaceFlinger", "--timestats", *args)) ?: ""
+    } catch (_: RemoteException) { "" }
+
+    private val fpsTick = object : Runnable {
+        override fun run() {
+            kotlin.concurrent.thread {
+                val out = timestats("-dump", "-maxlayers", "1")
+                val frames = Regex("totalFrames\\s*=\\s*(\\d+)").find(out)?.groupValues?.get(1)?.toLong()
+                val now = android.os.SystemClock.elapsedRealtime()
+                ui.post {
+                    val v = fpsView ?: return@post
+                    if (frames != null && lastFrames >= 0 && now > lastTime)
+                        v.text = "${(frames - lastFrames) * 1000 / (now - lastTime)} FPS"
+                    else if (frames == null) v.text = "FPS n/a"
+                    lastFrames = frames ?: -1; lastTime = now
+                    ui.removeCallbacks(this); ui.postDelayed(this, 1000)
+                }
+            }
+        }
+    }
+
+    private fun drawFps() {
+        val on = !hideAll && prefs.getBoolean("fps", false) && macro != null
+        if (on && fpsView == null) {
+            val v = TextView(this).apply {
+                text = "-- FPS"; textSize = 11f; setTextColor(Color.GREEN); typeface = Typeface.DEFAULT_BOLD
+            }
+            val lp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
+            lp.gravity = Gravity.TOP or Gravity.RIGHT; lp.x = dp(12); lp.y = dp(4)
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.alpha = 0.8f
+            wm.addView(v, lp); fpsView = v; lastFrames = -1
+            kotlin.concurrent.thread { timestats("-clear", "-enable"); ui.post(fpsTick) }
+        } else if (!on && fpsView != null) stopFps()
+    }
+
+    private fun stopFps() {
+        ui.removeCallbacks(fpsTick)
+        fpsView?.let { wm.removeView(it); kotlin.concurrent.thread { timestats("-disable") } }
+        fpsView = null
+    }
 
     private fun configs(): List<java.io.File> {
         // pindahkan config versi lama ke file
@@ -623,7 +676,7 @@ class OverlayService : Service() {
             lp.alpha = 0.8f
             wm.addView(this, lp); label = this
         }
-        v.visibility = if (active) View.VISIBLE else View.GONE
+        v.visibility = if (active && !hideAll) View.VISIBLE else View.GONE
         if (!active) return
         val b = presets.getJSONObject(cur).getJSONArray("p").optJSONObject(curP)
         val sub = b?.getJSONArray("s")?.optJSONObject(curS)
@@ -742,6 +795,15 @@ class OverlayService : Service() {
         fun back(k: String) = btn("Back", R.drawable.ic_back) { go(k) }
         val n = key.drop(1).split('_').mapNotNull { it.toIntOrNull() }
         if (key == "cross") {
+            card(box).addView(MaterialSwitch(ui3).apply {
+                text = "Hide overlay while recording"; setTextColor(FG)
+                isChecked = prefs.getBoolean("hide_rec", Build.VERSION.SDK_INT < 34)
+                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("hide_rec", on).apply() }
+            })
+            card(box).addView(MaterialSwitch(ui3).apply {
+                text = "FPS counter"; setTextColor(FG); isChecked = prefs.getBoolean("fps", false)
+                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("fps", on).apply(); drawFps() }
+            })
             val c = card(box)
             c.addView(MaterialSwitch(ui3).apply {
                 text = "Crosshair"; setTextColor(FG); isChecked = prefs.getBoolean("x_on", false)
@@ -970,8 +1032,9 @@ class OverlayService : Service() {
 
     private fun draw() {
         panel.removeAllViews()
+        panel.visibility = if (hideAll) View.GONE else View.VISIBLE
         if (!editing) killTool()
-        drawRings(); drawLabel(); drawCross()
+        drawRings(); drawLabel(); drawCross(); drawFps()
         if (!open && !editing) {
             panel.background = null
             val handle = View(this).apply {
@@ -1012,6 +1075,11 @@ class OverlayService : Service() {
             item("Hide buttons", if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye) {
                 prefs.edit().putBoolean("hide", !hidden).apply(); draw()
             }
+            item("Record", if (RecorderService.running) R.drawable.ic_stop else R.drawable.ic_record) {
+                if (RecorderService.running) stopService(Intent(this, RecorderService::class.java))
+                else startActivity(Intent(this, RecordActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                open = false; draw()
+            }
             item("Editor", R.drawable.ic_tune) {
                 if (screen().x < screen().y) toast("Rotate to landscape")
                 else { if (active) setActive(false); open = false; draw(); showPopup() }
@@ -1022,7 +1090,9 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         Shizuku.removeBinderDeadListener(shizukuDead)
-                cross?.let { wm.removeView(it) }
+                redraw = null
+        stopFps()
+        cross?.let { wm.removeView(it) }
         ui.removeCallbacks(watch)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotation)
         unregisterReceiver(screenOff)
