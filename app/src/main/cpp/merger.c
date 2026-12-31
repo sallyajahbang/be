@@ -4,6 +4,7 @@
 #include <linux/uinput.h>
 #include <math.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,20 @@ static void find_touch(void) {
         close(fd);
     }
     die("touchscreen not found");
+}
+// tombol power dibaca langsung dari kernel: jalan keluar walau app dan Shizuku mati
+static int find_power(struct pollfd *pf, int max) {
+    int n = 0;
+    for (int i = 0; i < 32 && n < max; i++) {
+        char path[32]; unsigned char keys[KEY_CNT / 8 + 1] = {0};
+        snprintf(path, sizeof path, "/dev/input/event%d", i);
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) continue;
+        ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys);
+        if (BIT_ON(keys, KEY_POWER)) { pf[n].fd = fd; pf[n].events = POLLIN; n++; }
+        else close(fd);
+    }
+    return n;
 }
 static void make_virtual(void) {
     unsigned char keys[KEY_CNT / 8 + 1] = {0}, abs[ABS_CNT / 8 + 1] = {0};
@@ -168,14 +183,27 @@ int main(int argc, char **argv) {
     memset(held, 0, sizeof held);
     struct input_event frame[256];
     double last = now(), beat = last;
-    struct pollfd pf[2] = {{in, POLLIN, 0}, {0, POLLIN, 0}};
+    struct pollfd pf[6] = {{in, POLLIN, 0}, {0, POLLIN, 0}};
+    int nfd = 2 + find_power(pf + 2, 4), power = 0;
+    // timer kernel: kalau loop macet atau detak berhenti, proses dimatikan dan layar lepas
+    signal(SIGALRM, SIG_DFL);
+    sigset_t alrm; sigemptyset(&alrm); sigaddset(&alrm, SIGALRM); sigprocmask(SIG_UNBLOCK, &alrm, NULL);
+    alarm(3);
 
     for (;;) {
-        int r = poll(pf, 2, 8);
+        int r = poll(pf, nfd, 8);
+        for (int k = 2; r > 0 && k < nfd; k++) {
+            struct input_event key;
+            if (!(pf[k].revents & POLLIN)) { if (pf[k].revents) pf[k].fd = -1; continue; }
+            if (read(pf[k].fd, &key, sizeof key) == sizeof key
+                && key.type == EV_KEY && key.code == KEY_POWER && key.value == 1) power = 1;
+        }
+        if (power) break;
         if (r > 0 && pf[1].revents) {
             char hb[64];
             if (read(0, hb, sizeof hb) <= 0) break; // app mati
             beat = now();
+            alarm(3);
         }
         if (now() - beat > 2) break; // app atau Shizuku macet: lepas layar
         if (r > 0 && pf[0].revents) {

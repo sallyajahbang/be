@@ -74,6 +74,8 @@ class OverlayService : Service() {
     private val watch = object : Runnable {
         override fun run() {
             if (!active) return
+            // jangan kirim detak lagi kalau Shizuku sudah mati
+            if (!Shizuku.pingBinder()) { setActive(false); draw(); return }
             val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service stopped"
             if (st.startsWith("jalan")) {
                 val w = st.split(' ')
