@@ -41,7 +41,6 @@ class OverlayService : Service() {
     private val PINK = 0xFFFF5A5F.toInt()
     private var curP = -1
     private var curS = -1
-    private var sp = -1
     private var label: TextView? = null
     private lateinit var wm: WindowManager
     private lateinit var prefs: SharedPreferences
@@ -66,7 +65,7 @@ class OverlayService : Service() {
             .daemon(false).processNameSuffix("macro").version(6)
     }
     private val conn = object : ServiceConnection {
-        override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b); if (prefs.getBoolean("fx_on", false)) updateFx() }
+        override fun onServiceConnected(n: ComponentName, b: IBinder) { macro = IMacro.Stub.asInterface(b) }
         override fun onServiceDisconnected(n: ComponentName) { macro = null; active = false; draw() }
     }
 
@@ -157,9 +156,12 @@ class OverlayService : Service() {
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         panel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         panelLp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
-        panelLp.y = 100
-        panel.setPadding(dp(2), dp(2), dp(2), dp(2))
-        panel.background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0xE6141518.toInt()) }
+        panelLp.y = dp(24)
+        panelLp.flags = panelLp.flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        panel.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_OUTSIDE && open && !editing) { open = false; draw() }
+            false
+        }
         wm.addView(panel, panelLp)
         draw()
     }
@@ -227,7 +229,7 @@ class OverlayService : Service() {
             fun ring(o: JSONObject, kx: String, ky: String, label: String, parent: Int) {
                 val v = TextView(this).apply {
                     text = label; textSize = 9f; setTextColor(PINK); gravity = Gravity.CENTER; visibility = View.GONE
-                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), PINK) }
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat()) }
                 }
                 val d = s.y * size(o) / 100
                 val lp = params(d, d)
@@ -243,7 +245,7 @@ class OverlayService : Service() {
                 b.getJSONArray("s").objects().forEach { ring(it, "x", "y", it.getString("n"), i) }
             }
         }
-        val show = !prefs.getBoolean("hide", false) && !editing && popup == null && s.x > s.y
+        val show = !prefs.getBoolean("hide", false) && !editing && popup?.visibility != View.VISIBLE && s.x > s.y
         for ((v, parent) in rings)
             v.visibility = if (show && (parent < 0 || !active || parent == curP)) View.VISIBLE else View.GONE
     }
@@ -294,44 +296,111 @@ class OverlayService : Service() {
 
     private val names = listOf("Pull", "Rapid", "Tap", "Hold")
 
-    private fun showMarkers() {
-        editing = true; drawRings()
-        val m = presets.getJSONObject(cur); val t = m.getJSONArray("t").objects()
-        t.forEachIndexed { i, g ->
-            if (tp < 0 || tp == i) marker("TRIGGER\n${i + 1}", RED, g, "tx", "ty", size(g))
-            if (tp == i) g.getJSONArray("a").objects().forEachIndexed { k, a ->
-                marker("${k + 1}\n${names[a.getInt("mode")]}", PINK, a, "px", "py")
-            }
-        }
-        if (tp < 0) {
-            val all = m.getJSONArray("p").objects()
-            val shown = if (pp >= 0) listOf(all[pp]) + all[pp].getJSONArray("s").objects() else all
-            shown.forEach { marker(it.getString("n"), PINK, it, "x", "y", size(it)) }
-        }
-    }
+    // ---- mode edit posisi ----
+    private var sel: JSONObject? = null
+    private var tool: View? = null
+    private var snapshot = ""
 
-    private fun discardMarkers() {
-        markers.forEach { wm.removeView(it.view) }
-        markers.clear(); editing = false
-    }
+    private fun killTool() { tool?.let { wm.removeView(it) }; tool = null }
+    private fun clearMarkers() { markers.forEach { wm.removeView(it.view) }; markers.clear(); killTool() }
 
-    private fun savePositions() {
+    private fun commit() {
         val s = screen()
         for (m in markers) {
             m.obj.put(m.kx, ((m.lp.x + m.lp.width / 2.0) / s.x).coerceIn(0.0, 1.0))
             m.obj.put(m.ky, ((m.lp.y + m.lp.height / 2.0) / s.y).coerceIn(0.0, 1.0))
-            wm.removeView(m.view)
         }
-        markers.clear(); editing = false
-        save()
     }
 
-    private fun closePopup() { popup?.let { wm.removeView(it) }; popup = null }
+    private fun mk(label: String, obj: JSONObject, kx: String, ky: String, pct: Int, tap: (() -> Unit)?) {
+        val s = screen(); val d = s.y * pct / 100
+        val v = TextView(this).apply {
+            text = label; textSize = 9f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(if (obj === sel) 0x66FF5A5F else 0x33000000)
+                setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat())
+            }
+        }
+        val lp = params(d, d)
+        lp.x = (obj.getDouble(kx) * s.x).toInt() - d / 2; lp.y = (obj.getDouble(ky) * s.y).toInt() - d / 2
+        wm.addView(v, lp); markers.add(Marker(v, lp, obj, kx, ky))
+        drag(v, lp, v, { true }) { tap?.invoke() }
+    }
+
+    private fun showMarkers() {
+        clearMarkers(); editing = true; drawRings()
+        val m = presets.getJSONObject(cur)
+        fun pick(o: JSONObject) { commit(); sel = o; showMarkers() }
+        m.getJSONArray("t").objects().forEachIndexed { i, g ->
+            mk("${i + 1}", g, "tx", "ty", size(g)) { pick(g) }
+            if (g === sel) g.getJSONArray("a").objects().forEachIndexed { k, a ->
+                mk("A${k + 1}", a, "px", "py", 9, null)
+            }
+        }
+        m.getJSONArray("p").objects().forEach { b ->
+            mk(b.getString("n"), b, "x", "y", size(b)) { pick(b) }
+            val subs = b.getJSONArray("s").objects()
+            if (b === sel || subs.any { it === sel }) subs.forEach { c ->
+                mk(c.getString("n"), c, "x", "y", size(c)) { pick(c) }
+            }
+        }
+        showTool()
+    }
+
+    // tombol konteks untuk yang sedang dipilih
+    private fun showTool() {
+        val o = sel ?: return
+        val m = presets.getJSONObject(cur)
+        val t = m.getJSONArray("t"); val p = m.getJSONArray("p")
+        var page = ""; var list = t; var index = -1
+        t.objects().forEachIndexed { i, g -> if (g === o) { page = "t$i"; index = i } }
+        p.objects().forEachIndexed { i, b ->
+            if (b === o) { page = "p$i"; list = p; index = i }
+            val subs = b.getJSONArray("s")
+            subs.objects().forEachIndexed { j, c -> if (c === o) { page = "s${i}_$j"; list = subs; index = j } }
+        }
+        if (index < 0) return
+        val bar = LinearLayout(this).apply {
+            setPadding(dp(4), dp(2), dp(4), dp(2))
+            background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0xF21E2024.toInt()) }
+        }
+        fun resize(by: Int) {
+            o.put("d", (size(o) + by).coerceIn(6, 30))
+            val d = screen().y * size(o) / 100
+            markers.filter { it.obj === o }.forEach {
+                it.lp.x += (it.lp.width - d) / 2; it.lp.y += (it.lp.height - d) / 2
+                it.lp.width = d; it.lp.height = d; wm.updateViewLayout(it.view, it.lp)
+            }
+        }
+        bar.addView(btn("Settings", R.drawable.ic_gear) { finishEdit(true); key = page; showPopup() })
+        bar.addView(btn("Smaller", R.drawable.ic_remove) { resize(-1) })
+        bar.addView(btn("Bigger", R.drawable.ic_add) { resize(1) })
+        if (page.startsWith("t")) bar.addView(btn("Add action", R.drawable.ic_bolt) {
+            val a = o.getJSONArray("a")
+            if (actions(m).size >= 6) toast("Max 6 actions") else { commit(); a.put(newAction(a.length())); showMarkers() }
+        })
+        bar.addView(btn("Delete", R.drawable.ic_delete) { commit(); list.remove(index); sel = null; showMarkers() })
+        val lp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.y = dp(8)
+        wm.addView(bar, lp); tool = bar
+    }
+
+    private fun startEdit() {
+        closePopup(); snapshot = presets.toString(); sel = null; showMarkers(); draw()
+    }
+
+    private fun finishEdit(keep: Boolean) {
+        if (keep) commit() else presets = JSONArray(snapshot)
+        clearMarkers(); editing = false; sel = null
+        save(); invalidate(); draw()
+    }
+
+    private fun closePopup() {
+        popup?.visibility = View.GONE
+    }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    private var tp = -1
-    private var listing = true
 
     private fun btn(label: String, icon: Int, color: Int = GREY, text: Boolean = false, action: () -> Unit) =
         MaterialButton(ui3).apply {
@@ -368,13 +437,9 @@ class OverlayService : Service() {
         to.addView(r)
     }
 
-    private var pp = -1
-    private var page = 0
-    private var lastKey = ""
-    private var scroll: ScrollView? = null
     private var cross: View? = null
 
-    private fun refresh() { save(); showPopup() }
+    private fun refresh() { save(); invalidate(); showPopup() }
 
     private fun drawCross() {
         cross?.let { wm.removeView(it) }; cross = null
@@ -393,42 +458,13 @@ class OverlayService : Service() {
         wm.addView(v, lp); cross = v
     }
 
-    // filter warna seluruh layar lewat SurfaceFlinger
-    private val applyFx = Runnable {
-        val m = macro ?: return@Runnable
-        val on = prefs.getBoolean("fx_on", false)
-        val args = mutableListOf("service", "call", "SurfaceFlinger", "1015", "i32", if (on) "1" else "0")
-        if (on) {
-            val sat = prefs.getInt("fx_sat", 130) / 100f
-            val con = prefs.getInt("fx_con", 105) / 100f
-            val off = (1 - con) / 2 + prefs.getInt("fx_lift", 3) / 100f
-            val lum = floatArrayOf(0.213f, 0.715f, 0.072f)
-            for (col in 0..3) for (rw in 0..3) {
-                val v = when {
-                    col < 3 && rw < 3 -> ((1 - sat) * lum[col] + (if (col == rw) sat else 0f)) * con
-                    col == 3 && rw < 3 -> off
-                    col == 3 && rw == 3 -> 1f
-                    else -> 0f
-                }
-                args += "f"; args += v.toString()
-            }
-        }
-        val out = try { m.shell(args.toTypedArray()) } catch (_: RemoteException) { "ERR:" }
-        if (out.startsWith("ERR:") || out.contains("Not permitted") || out.contains("ffffff"))
-            toast("Screen filter not supported on this phone")
-    }
-
-    private fun updateFx() { ui.removeCallbacks(applyFx); ui.postDelayed(applyFx, 250) }
-
     private fun configs() = JSONArray(prefs.getString("configs", "[]"))
 
     private fun saveConfig() {
         val name = java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         val c = JSONObject().put("n", name).put("data", presets.toString()).put("cur", cur)
             .put("on", prefs.getBoolean("x_on", false)).put("y", prefs.getInt("x_y", 0))
-            .put("size", prefs.getInt("x_size", 5)).put("fx", prefs.getBoolean("fx_on", false))
-            .put("sat", prefs.getInt("fx_sat", 130)).put("lift", prefs.getInt("fx_lift", 3))
-            .put("con", prefs.getInt("fx_con", 105))
+            .put("size", prefs.getInt("x_size", 5))
         prefs.edit().putString("configs", configs().put(c).toString()).apply()
     }
 
@@ -438,18 +474,14 @@ class OverlayService : Service() {
         val e = prefs.edit().putInt("cur", cur).putBoolean("x_on", c.getBoolean("on"))
             .putInt("x_y", c.getInt("y")).putInt("x_size", c.getInt("size"))
         for (i in 0 until 4) e.remove("p$i").remove("s$i")
-        e.putBoolean("fx_on", c.optBoolean("fx")).putInt("fx_sat", c.optInt("sat", 130))
-            .putInt("fx_lift", c.optInt("lift", 3)).putInt("fx_con", c.optInt("con", 105))
         e.apply()
-        updateFx()
-        tp = -1; pp = -1; sp = -1; listing = true
-        migrate()
+        migrate(); invalidate()
         toast("Config loaded")
     }
 
     private fun drawLabel() {
         val v = label ?: TextView(this).apply {
-            textSize = 14f; setTextColor(Color.RED); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            textSize = 10f; setTextColor(Color.RED); typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             val lp = params(dp(260), WindowManager.LayoutParams.WRAP_CONTENT)
             lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.y = dp(4)
             lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -494,186 +526,209 @@ class OverlayService : Service() {
         return b
     }
 
+    // ---- dialog: dibuat sekali, halaman disimpan ----
+    private var key = "main"
+    private val pages = HashMap<String, View>()
+    private lateinit var content: FrameLayout
+    private val nav = mutableMapOf<String, MaterialButton>()
+    private var popupWidth = 0
+
+    private fun invalidate() {
+        pages.clear()
+        if (popup != null) content.removeAllViews()
+    }
+
+    private fun destroyPopup() { popup?.let { wm.removeView(it) }; popup = null; pages.clear() }
+
     private fun showPopup() {
-        val key = "$page$listing$tp$pp$sp$cur"
-        val y = if (key == lastKey) scroll?.scrollY ?: 0 else 0
-        lastKey = key
-        closePopup()
+        val s = screen()
+        if (popup != null && popupWidth != s.x) destroyPopup()
+        val root = popup ?: buildPopup()
+        val page = pages[key] ?: ScrollView(this).apply { addView(buildPage()) }.also { pages[key] = it }
+        if (page.parent == null) content.addView(page)
+        for (i in 0 until content.childCount) content.getChildAt(i).visibility =
+            if (content.getChildAt(i) === page) View.VISIBLE else View.GONE
+        val tab = if (key == "profiles" || key == "cross" || key == "config") key else "main"
+        nav.forEach { (k, b) -> b.backgroundTintList = ColorStateList.valueOf(if (k == tab) BLUE else GREY) }
+        // hanya halaman nama preset yang butuh fokus untuk keyboard
+        val lp = root.layoutParams as WindowManager.LayoutParams
+        val focus = if (key.startsWith("p") && key != "profiles" || key.startsWith("s")) 0
+            else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        lp.flags = focus or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        wm.updateViewLayout(root, lp)
+        root.visibility = View.VISIBLE
+        drawRings()
+    }
+
+    private fun go(k: String) { key = k; showPopup() }
+
+    private fun buildPopup(): View {
+        val root = LinearLayout(this).apply {
+            setPadding(dp(8), dp(10), dp(10), dp(10))
+            background = Skin.of(this@OverlayService, dp(18).toFloat())
+        }
+        val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun tab(k: String, name: String, icon: Int, act: () -> Unit) = btn(name, icon, action = act).also {
+            side.addView(it, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
+            if (k.isNotEmpty()) nav[k] = it
+        }
+        tab("profiles", "Profiles", R.drawable.ic_menu) { go("profiles") }
+        tab("main", "Buttons", R.drawable.ic_tune) { go("main") }
+        tab("cross", "Crosshair", R.drawable.ic_aim) { go("cross") }
+        tab("config", "Configs", R.drawable.ic_save) { go("config") }
+        tab("", "Edit positions", R.drawable.ic_move) { startEdit() }
+        root.addView(side, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(10) })
+        content = FrameLayout(this)
+        root.addView(content, LinearLayout.LayoutParams(0, -1, 1f))
+        root.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_OUTSIDE) { closePopup(); drawRings() }
+            false
+        }
+        val s = screen()
+        popupWidth = s.x
+        val lp = params((s.x * 0.66f).toInt(), (s.y * 0.9f).toInt())
+        lp.x = (s.x * 0.17f).toInt(); lp.y = (s.y * 0.05f).toInt()
+        popup = root
+        wm.addView(root, lp)
+        return root
+    }
+
+    private fun buildPage(): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val m = presets.getJSONObject(cur)
         val t = m.getJSONArray("t"); val p = m.getJSONArray("p")
-        if (tp >= t.length()) tp = -1
-        if (pp >= p.length()) pp = -1
         fun add(label: String, act: () -> Unit) = btn(label, R.drawable.ic_add, BLUE, action = act)
-        fun edit(act: () -> Unit) = btn("Edit", R.drawable.ic_edit, action = act)
-        fun place() = btn("Move on screen", R.drawable.ic_aim, BLUE) { closePopup(); showMarkers(); draw() }
-        fun back() = btn("Back", R.drawable.ic_back) {
-            if (sp >= 0) sp = -1 else if (tp >= 0 || pp >= 0) { tp = -1; pp = -1 } else listing = true
-            showPopup()
-        }
-        fun addAction(a: JSONArray) = add("Add action") {
-            if (actions(m).size >= 6) toast("Max 6 actions") else { a.put(newAction(a.length())); refresh() }
-        }
-        if (page == 3) {
-            row(box, "Screen filter")
+        fun edit(k: String) = btn("Edit", R.drawable.ic_edit) { go(k) }
+        fun back(k: String) = btn("Back", R.drawable.ic_back) { go(k) }
+        val n = key.drop(1).split('_').mapNotNull { it.toIntOrNull() }
+        if (key == "cross") {
             val c = card(box)
             c.addView(MaterialSwitch(ui3).apply {
-                text = "Enable"; setTextColor(FG); isChecked = prefs.getBoolean("fx_on", false)
-                setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("fx_on", on).apply(); updateFx() }
-            })
-            fun fx(title: String, key: String, from: Int, to: Int, def: Int) =
-                slider(c, title, from, to, prefs.getInt(key, def)) { prefs.edit().putInt(key, it).apply(); updateFx() }
-            fx("Color", "fx_sat", 100, 200, 130)
-            fx("Bright", "fx_lift", 0, 15, 3)
-            fx("Contrast", "fx_con", 90, 130, 105)
-        } else if (page == 1) {
-            row(box, "Crosshair")
-            val c = card(box)
-            c.addView(MaterialSwitch(ui3).apply {
-                text = "Show"; setTextColor(FG); isChecked = prefs.getBoolean("x_on", false)
+                text = "Crosshair"; setTextColor(FG); isChecked = prefs.getBoolean("x_on", false)
                 setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("x_on", on).apply(); drawCross() }
             })
             slider(c, "Up / Down", -150, 150, -prefs.getInt("x_y", 0)) { prefs.edit().putInt("x_y", -it).apply(); drawCross() }
             slider(c, "Size", 2, 20, prefs.getInt("x_size", 5)) { prefs.edit().putInt("x_size", it).apply(); drawCross() }
-        } else if (page == 2) {
-            row(box, "Configs", btn("Save current", R.drawable.ic_save, BLUE, text = true) { saveConfig(); showPopup() })
+        } else if (key == "config") {
+            row(box, "Configs", btn("Save current", R.drawable.ic_save, BLUE, text = true) { saveConfig(); refresh() })
             val all = configs()
             for (i in all.length() - 1 downTo 0) {
                 val c = all.getJSONObject(i)
                 row(card(box), c.getString("n"),
                     btn("Load", R.drawable.ic_check, BLUE) { loadConfig(c); showPopup(); draw() },
-                    trash { all.remove(i); prefs.edit().putString("configs", all.toString()).apply(); showPopup() })
+                    trash { all.remove(i); prefs.edit().putString("configs", all.toString()).apply(); refresh() })
             }
-        } else if (listing) {
+        } else if (key == "profiles") {
             row(box, "Profiles", add("New profile") {
-                if (presets.length() < 4) { addPreset(); showPopup() } else toast("Max 4 profiles")
+                if (presets.length() < 4) { addPreset(); refresh() } else toast("Max 4 profiles")
             })
-            for (i in 0 until presets.length()) {
-                row(card(box), "Profile ${i + 1}" + if (i == cur) "  •" else "",
-                    edit { cur = i; prefs.edit().putInt("cur", i).apply(); listing = false; showPopup() },
-                    trash {
-                        if (presets.length() == 1) toast("Keep at least one") else {
-                            presets.remove(i); cur = 0; prefs.edit().putInt("cur", 0).apply(); refresh()
-                        }
-                    })
-            }
-        } else if (tp >= 0) {
-            val g = t.getJSONObject(tp); val a = g.getJSONArray("a")
-            row(box, "Trigger ${tp + 1}", back(), place(), addAction(a))
-            slider(card(box), "Size", 6, 30, size(g)) { g.put("d", it) }
+            fun use(i: Int) { cur = i; prefs.edit().putInt("cur", i).apply(); invalidate(); go("main") }
+            for (i in 0 until presets.length()) row(card(box), "Profile ${i + 1}" + if (i == cur) "  •" else "",
+                btn("Edit", R.drawable.ic_edit) { use(i) },
+                trash {
+                    if (presets.length() == 1) toast("Keep at least one")
+                    else { presets.remove(i); cur = 0; prefs.edit().putInt("cur", 0).apply(); refresh() }
+                })
+        } else if (key.startsWith("t") && n.isNotEmpty() && n[0] < t.length()) {
+            val g = t.getJSONObject(n[0]); val a = g.getJSONArray("a")
+            row(box, "Trigger ${n[0] + 1}", back("main"), add("Add action") {
+                if (actions(m).size >= 6) toast("Max 6 actions") else { a.put(newAction(a.length())); refresh() }
+            })
             a.objects().forEachIndexed { i, x ->
-                val mode = x.getInt("mode"); val c = card(box)
+                val c = card(box)
                 row(c, "Action ${i + 1}", trash { if (a.length() > 1) { a.remove(i); refresh() } else toast("Keep at least one") })
-                val types = LinearLayout(this)
-                names.forEachIndexed { n, name ->
-                    types.addView(btn(name, 0, if (n == mode) BLUE else GREY, text = true) {
-                        if (n != mode) {
-                            x.put("mode", n).put("val", if (n == 1) 10 else 100)
+                val types = LinearLayout(this); val value = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val chips = mutableListOf<MaterialButton>()
+                fun update() {
+                    val mode = x.getInt("mode")
+                    chips.forEachIndexed { k, b -> b.backgroundTintList = ColorStateList.valueOf(if (k == mode) BLUE else GREY) }
+                    value.removeAllViews()
+                    if (mode < 2) valueSlider(value, mode, x.getInt("val")) { x.put("val", it) }
+                }
+                names.forEachIndexed { k, name ->
+                    val b = btn(name, 0, text = true) {
+                        if (k != x.getInt("mode")) {
+                            x.put("mode", k).put("val", if (k == 1) 10 else 100)
                             p.objects().forEach { b -> b.getJSONObject("v").remove(x.getString("id"))
                                 b.getJSONArray("s").objects().forEach { it.getJSONObject("v").remove(x.getString("id")) } }
-                            refresh()
+                            save(); pages.keys.filter { it != key }.forEach { content.removeView(pages.remove(it)) }
+                            update()
                         }
-                    }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+                    }
+                    chips.add(b); types.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
                 }
-                c.addView(types)
-                if (mode < 2) valueSlider(c, mode, x.getInt("val")) { x.put("val", it) }
+                c.addView(types); c.addView(value); update()
             }
-        } else if (pp >= 0) {
-            val parent = p.getJSONObject(pp); val subs = parent.getJSONArray("s")
-            if (sp >= subs.length()) sp = -1
-            val b = if (sp >= 0) subs.getJSONObject(sp) else parent
+        } else if ((key.startsWith("p") || key.startsWith("s")) && n.isNotEmpty() && n[0] < p.length()) {
+            val parent = p.getJSONObject(n[0]); val subs = parent.getJSONArray("s")
+            val sub = key.startsWith("s") && n.size > 1 && n[1] < subs.length()
+            val b = if (sub) subs.getJSONObject(n[1]) else parent
             val set = b.getJSONObject("v")
-            row(box, if (sp >= 0) "${parent.getString("n")} stance" else "Preset", back(), place())
-            val head = card(box)
-            head.addView(EditText(ui3).apply {
+            row(box, if (sub) "Stance" else "Preset", back(if (sub) "p${n[0]}" else "main"))
+            card(box).addView(EditText(ui3).apply {
                 setText(b.getString("n")); setTextColor(FG); textSize = 14f; setSingleLine()
                 filters = arrayOf(InputFilter.LengthFilter(12))
                 addTextChangedListener(object : TextWatcher {
-                    override fun afterTextChanged(e: Editable) { b.put("n", e.toString()); save() }
+                    override fun afterTextChanged(e: Editable) {
+                        b.put("n", e.toString()); save()
+                        pages.keys.filter { it != key }.forEach { content.removeView(pages.remove(it)) }
+                    }
                     override fun beforeTextChanged(c: CharSequence?, a: Int, n: Int, x: Int) {}
                     override fun onTextChanged(c: CharSequence?, a: Int, n: Int, x: Int) {}
                 })
             })
-            slider(head, "Size", 6, 30, size(b)) { b.put("d", it) }
             t.objects().forEachIndexed { i, g ->
                 g.getJSONArray("a").objects().forEachIndexed { k, x ->
                     val id = x.getString("id"); val mode = x.getInt("mode")
                     if (mode < 2) {
-                        val c = card(box)
+                        val c = card(box); val value = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                        fun update() {
+                            value.removeAllViews()
+                            if (set.has(id)) valueSlider(value, mode, set.getInt(id)) { set.put(id, it) }
+                        }
                         c.addView(MaterialCheckBox(ui3).apply {
-                            text = "T${i + 1} · A${k + 1} · ${names[mode]}"
-                            setTextColor(FG); isChecked = set.has(id)
+                            text = "T${i + 1} · A${k + 1} · ${names[mode]}"; setTextColor(FG); isChecked = set.has(id)
                             setOnCheckedChangeListener { _, on ->
                                 if (on) set.put(id, parent.getJSONObject("v").optInt(id, x.getInt("val"))) else set.remove(id)
-                                refresh()
+                                save(); update()
                             }
                         })
-                        if (set.has(id)) valueSlider(c, mode, set.getInt(id)) { set.put(id, it) }
+                        c.addView(value); update()
                     }
                 }
             }
-            if (sp < 0) {
+            if (!sub) {
                 row(box, "Stances")
-                subs.objects().forEachIndexed { i, s ->
-                    row(card(box), s.getString("n"), edit { sp = i; showPopup() }, trash { subs.remove(i); refresh() })
+                subs.objects().forEachIndexed { i, c ->
+                    row(card(box), c.getString("n"), edit("s${n[0]}_$i"), trash { subs.remove(i); refresh() })
                 }
-                if (subs.length() < 4) {
-                    val line = LinearLayout(this)
-                    listOf("Crouch", "Prone", "Custom").forEach { name ->
-                        line.addView(btn(name, R.drawable.ic_add, BLUE, text = true) {
-                            subs.put(newButton(subs.length()).put("n", name).put("y", 0.3)); refresh()
-                        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-                    }
-                    box.addView(line)
+                val line = LinearLayout(this)
+                listOf("Crouch", "Prone", "Custom").forEach { name ->
+                    line.addView(btn(name, R.drawable.ic_add, BLUE, text = true) {
+                        if (subs.length() < 4) { subs.put(newButton(subs.length()).put("n", name).put("y", 0.3)); refresh() }
+                        else toast("Max 4 stances")
+                    }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
                 }
+                box.addView(line)
             }
         } else {
-            row(box, "Profile ${cur + 1}", back(), place())
+            row(box, "Profile ${cur + 1}")
             row(box, "Triggers", add("New trigger") {
                 if (actions(m).size < 6) { t.put(newTrigger(t.length())); refresh() } else toast("Max 6 actions")
             })
             t.objects().forEachIndexed { i, g ->
-                val a = g.getJSONArray("a")
-                row(card(box), "${i + 1}   " + a.objects().joinToString(" + ") { names[it.getInt("mode")] },
-                    addAction(a), edit { tp = i; showPopup() }, trash { t.remove(i); refresh() })
+                row(card(box), "${i + 1}   " + g.getJSONArray("a").objects().joinToString(" + ") { names[it.getInt("mode")] },
+                    edit("t$i"), trash { t.remove(i); refresh() })
             }
             row(box, "Presets", add("New preset") {
                 if (p.length() < 6) { p.put(newButton(p.length())); refresh() } else toast("Max 6 presets")
             })
             p.objects().forEachIndexed { i, b ->
-                row(card(box), b.getString("n"), edit { pp = i; showPopup() }, trash { p.remove(i); refresh() })
+                row(card(box), b.getString("n"), edit("p$i"), trash { p.remove(i); refresh() })
             }
         }
-
-        val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
-        listOf(R.drawable.ic_menu to "Profiles", R.drawable.ic_aim to "Crosshair", R.drawable.ic_save to "Configs",
-            R.drawable.ic_eye to "Filter")
-            .forEachIndexed { i, (icon, name) ->
-                side.addView(btn(name, icon, if (page == i) BLUE else GREY) {
-                    page = i; listing = true; tp = -1; pp = -1; sp = -1; showPopup()
-                }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(10) })
-            }
-        side.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
-        side.addView(btn("Close", R.drawable.ic_close) { closePopup(); draw() })
-
-        val root = LinearLayout(this).apply {
-            setPadding(dp(10), dp(12), dp(12), dp(12))
-            background = Skin.of(this@OverlayService, dp(18).toFloat())
-        }
-        root.addView(side, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(12) })
-        val sv = ScrollView(this).apply { addView(box) }
-        root.addView(sv, LinearLayout.LayoutParams(0, -1, 1f))
-        scroll = sv; sv.post { sv.scrollTo(0, y) }
-
-        val s = screen()
-        val lp = params((s.x * 0.7f).toInt(), (s.y * 0.92f).toInt())
-        lp.x = (s.x * 0.15f).toInt(); lp.y = (s.y * 0.04f).toInt()
-        // halaman nama preset butuh fokus supaya keyboard muncul
-        if (page == 0 && pp >= 0) lp.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-        popup = root
-        wm.addView(root, lp)
-        drawRings(); drawCross()
+        return box
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
@@ -721,43 +776,56 @@ class OverlayService : Service() {
 
     private fun draw() {
         panel.removeAllViews()
-        fun item(v: View) = panel.addView(v, LinearLayout.LayoutParams(-2, -2))
-        val head = btn("Menu", if (active) R.drawable.ic_bolt else R.drawable.ic_app) {}
-        item(head)
-        drag(head, panelLp, panel, { true }) { open = !open; draw() }
+        if (!editing) killTool()
         drawRings(); drawLabel(); drawCross()
+        if (!open && !editing) {
+            panel.background = null
+            val handle = View(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadii = floatArrayOf(0f, 0f, 20f, 20f, 20f, 20f, 0f, 0f)
+                    setColor(if (active) PINK else 0x99FF5A5F.toInt())
+                }
+                setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_UP) { open = true; draw() }; true }
+            }
+            panel.addView(handle, LinearLayout.LayoutParams(dp(12), dp(56)))
+            return
+        }
+        panel.background = GradientDrawable().apply {
+            cornerRadii = floatArrayOf(0f, 0f, 48f, 48f, 48f, 48f, 0f, 0f); setColor(0xF2141518.toInt())
+        }
+        fun item(label: String, icon: Int, act: () -> Unit) {
+            val b = btn(label, icon, action = act)
+            panel.addView(b, LinearLayout.LayoutParams(-2, -2))
+            b.translationX = -dp(160).toFloat(); b.animate().translationX(0f).setDuration(150)
+        }
         if (editing) {
-            item(btn("Save", R.drawable.ic_check) { savePositions(); draw(); showPopup() })
-            item(btn("Cancel", R.drawable.ic_close) { discardMarkers(); draw(); showPopup() })
-        } else if (open) {
-            item(btn(if (active) "Stop" else "Start", if (active) R.drawable.ic_stop else R.drawable.ic_play) { closePopup(); setActive(!active); draw() })
+            item("Save", R.drawable.ic_check) { finishEdit(true) }
+            item("Cancel", R.drawable.ic_close) { finishEdit(false) }
+        } else {
+            item(if (active) "Stop" else "Start", if (active) R.drawable.ic_stop else R.drawable.ic_play) {
+                closePopup(); setActive(!active); open = false; draw()
+            }
             val hidden = prefs.getBoolean("hide", false)
-            item(btn(if (hidden) "Show buttons" else "Hide buttons",
-                if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye) {
+            item("Hide buttons", if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye) {
                 prefs.edit().putBoolean("hide", !hidden).apply(); draw()
-            })
-            item(btn("Editor", R.drawable.ic_tune) {
+            }
+            item("Editor", R.drawable.ic_tune) {
                 if (screen().x < screen().y) toast("Rotate to landscape")
-                else { if (active) setActive(false); draw(); showPopup() }
-            })
-            item(btn("Close panel", R.drawable.ic_close) { stopSelf() })
+                else { if (active) setActive(false); open = false; draw(); showPopup() }
+            }
+            item("Close app", R.drawable.ic_close) { stopSelf() }
         }
     }
 
     override fun onDestroy() {
         Shizuku.removeBinderDeadListener(shizukuDead)
-        // kembalikan warna layar saat panel ditutup
-        ui.removeCallbacks(applyFx)
-        if (prefs.getBoolean("fx_on", false)) try {
-            macro?.shell(arrayOf("service", "call", "SurfaceFlinger", "1015", "i32", "0"))
-        } catch (_: RemoteException) {}
-        cross?.let { wm.removeView(it) }
+                cross?.let { wm.removeView(it) }
         ui.removeCallbacks(watch)
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(rotation)
         unregisterReceiver(screenOff)
         try { macro?.stop(); Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
-        closePopup()
-        markers.forEach { wm.removeView(it.view) }
+        destroyPopup()
+        clearMarkers()
         rings.forEach { wm.removeView(it.first) }
         label?.let { wm.removeView(it) }
         wm.removeView(panel)
