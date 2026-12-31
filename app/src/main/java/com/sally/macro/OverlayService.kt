@@ -80,10 +80,16 @@ class OverlayService : Service() {
             val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service stopped"
             if (st.startsWith("jalan")) {
                 val w = st.split(' ')
-                val np = (w.getOrNull(1)?.toIntOrNull() ?: 0) - 1
-                val ns = (w.getOrNull(2)?.toIntOrNull() ?: 0) - 1
-                if (np != curP || ns != curS) { curP = np; curS = ns; prefs.edit().putInt("p$cur", np).putInt("s$cur", ns).apply(); drawRings(); drawLabel(); touches = "?" }
-                val now = w.getOrNull(3) ?: ""
+                val gr = (w.getOrNull(1)?.toIntOrNull() ?: 0) - 1
+                val np = (w.getOrNull(2)?.toIntOrNull() ?: 0) - 1
+                val ns = (w.getOrNull(3)?.toIntOrNull() ?: 0) - 1
+                if (gr in 0 until presets.length() && (gr != cur || np != curP || ns != curS || touches == "-")) {
+                    if (gr != cur) { cur = gr; invalidate() }
+                    curP = np; curS = ns
+                    prefs.edit().putInt("cur", cur).putInt("p$cur", np).putInt("s$cur", ns).apply()
+                    drawRings(); drawLabel(); touches = "?"
+                }
+                val now = w.getOrNull(4) ?: ""
                 if (now != touches) { touches = now; light() }
             } else if (st != "mulai") { active = false; draw(); toast("Failed: $st"); return }
             ui.postDelayed(this, 30)
@@ -182,9 +188,43 @@ class OverlayService : Service() {
     private fun newButton(n: Int) = JSONObject().put("n", "Preset ${n + 1}").put("x", 0.35 + n % 7 * 0.08)
         .put("y", 0.12 + n / 7 % 4 * 0.12).put("v", JSONObject()).put("s", JSONArray())
 
+    private fun newSwitch(n: Int) = JSONObject().put("x", 0.3 + n % 8 * 0.08).put("y", 0.04 + n / 8 % 3 * 0.1).put("d", 10)
+
     private fun addPreset() {
-        presets.put(JSONObject().put("t", JSONArray().put(newTrigger(0))).put("p", JSONArray()))
+        val n = presets.length()
+        presets.put(JSONObject().put("n", "Weapon ${n + 1}").put("w", newSwitch(n))
+            .put("t", JSONArray().put(newTrigger(0))).put("p", JSONArray()))
         save()
+    }
+
+    private fun clone(o: JSONObject) = JSONObject(o.toString())
+
+    // salinan pemicu membawa nilai sensitivitasnya di setiap preset dan stance
+    private fun copyTrigger(m: JSONObject, i: Int) {
+        val t = m.getJSONArray("t"); val g = clone(t.getJSONObject(i))
+        g.put("tx", (g.getDouble("tx") - 0.08).coerceAtLeast(0.05))
+        val sets = m.getJSONArray("p").objects().flatMap { listOf(it) + it.getJSONArray("s").objects() }
+            .map { it.getJSONObject("v") }
+        g.getJSONArray("a").objects().forEach { x ->
+            val old = x.getString("id"); val id = newId(); x.put("id", id)
+            sets.forEach { if (it.has(old)) it.put(id, it.getInt(old)) }
+        }
+        t.put(g)
+    }
+
+    private fun copyButton(list: JSONArray, i: Int) {
+        val b = clone(list.getJSONObject(i))
+        b.put("n", b.getString("n").take(10) + " 2").put("x", (b.getDouble("x") + 0.08).coerceAtMost(0.95))
+        list.put(b)
+    }
+
+    private fun copyWeapon(i: Int) {
+        val m = presets.getJSONObject(i)
+        var text = m.toString()
+        actions(m).forEach { text = text.replace(it.getString("id"), newId()) }
+        val c = JSONObject(text)
+        c.put("n", c.getString("n").take(10) + " 2").put("w", newSwitch(presets.length()))
+        presets.put(c)
     }
 
     // lengkapi data dari versi lama
@@ -192,6 +232,8 @@ class OverlayService : Service() {
         for (i in 0 until presets.length()) {
             val m = presets.getJSONObject(i)
             if (!m.has("p")) m.put("p", JSONArray())
+            if (!m.has("n")) m.put("n", "Weapon ${i + 1}")
+            if (!m.has("w")) m.put("w", newSwitch(i))
             val t = m.getJSONArray("t")
             for (j in 0 until t.length()) {
                 val g = t.getJSONObject(j)
@@ -221,17 +263,16 @@ class OverlayService : Service() {
     private fun size(o: JSONObject) = o.optInt("d", 14)
 
     // outline tombol: tidak bisa disentuh, alpha < 0.8 supaya sentuhan tembus di Android 12+
-    private val rings = mutableListOf<Pair<View, Int>>() // view, preset induk (-1 = selalu tampil)
+    private val rings = mutableListOf<Triple<View, Int, Int>>() // view, preset induk (-1 = selalu tampil)
     private var ringKey = ""
 
     private fun drawRings() {
         val s = screen()
-        val m = presets.getJSONObject(cur)
-        val key = "$m${s.x}x${s.y}"
+        val key = "$presets${s.x}x${s.y}"
         if (key != ringKey) {
             ringKey = key
             rings.forEach { wm.removeView(it.first) }; rings.clear()
-            fun ring(o: JSONObject, kx: String, ky: String, label: String, parent: Int) {
+            fun ring(o: JSONObject, kx: String, ky: String, label: String, group: Int, parent: Int) {
                 val v = TextView(this).apply {
                     text = label; textSize = 9f; setTextColor(PINK); gravity = Gravity.CENTER; visibility = View.GONE
                     background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setStroke(dp(1), PINK, dp(4).toFloat(), dp(3).toFloat()) }
@@ -243,17 +284,21 @@ class OverlayService : Service() {
                 lp.x = (o.getDouble(kx) * s.x).toInt() - d / 2
                 lp.y = (o.getDouble(ky) * s.y).toInt() - d / 2
                 v.tag = doubleArrayOf(o.getDouble(kx), o.getDouble(ky), size(o) / 200.0)
-                wm.addView(v, lp); rings.add(v to parent)
+                wm.addView(v, lp); rings.add(Triple(v, group, parent))
             }
-            m.getJSONArray("t").objects().forEachIndexed { i, g -> ring(g, "tx", "ty", "${i + 1}", -1) }
-            m.getJSONArray("p").objects().forEachIndexed { i, b ->
-                ring(b, "x", "y", b.getString("n"), -1)
-                b.getJSONArray("s").objects().forEach { ring(it, "x", "y", it.getString("n"), i) }
+            presets.objects().forEachIndexed { w, m ->
+                ring(m.getJSONObject("w"), "x", "y", m.getString("n"), -1, w)
+                m.getJSONArray("t").objects().forEachIndexed { i, g -> ring(g, "tx", "ty", "${i + 1}", w, -1) }
+                m.getJSONArray("p").objects().forEachIndexed { i, b ->
+                    ring(b, "x", "y", b.getString("n"), w, -1)
+                    b.getJSONArray("s").objects().forEach { ring(it, "x", "y", it.getString("n"), w, i) }
+                }
             }
         }
         val show = !prefs.getBoolean("hide", false) && !editing && popup?.visibility != View.VISIBLE && s.x > s.y
-        for ((v, parent) in rings)
-            v.visibility = if (show && (parent < 0 || !active || parent == curP)) View.VISIBLE else View.GONE
+        for ((v, group, parent) in rings)
+            v.visibility = if (show && (group < 0 || group == cur && (parent < 0 || !active || parent == curP)))
+                View.VISIBLE else View.GONE
     }
 
     private class CrossView(c: Context, val shape: Int) : View(c) {
@@ -291,10 +336,11 @@ class OverlayService : Service() {
             val p = it.split(',')
             if (p.size == 2) p[0].toDouble() / 1000 to p[1].toDouble() / 1000 else null
         }
-        for ((v, _) in rings) {
+        for ((v, group, index) in rings) {
             val (x, y, r) = v.tag as DoubleArray
             val hit = points.any { abs((it.first - x) * aspect) < r && abs(it.second - y) < r }
-            (v.background as GradientDrawable).setColor(if (hit) 0xCCFF5A5F.toInt() else Color.TRANSPARENT)
+            (v.background as GradientDrawable).setColor(if (hit) 0xCCFF5A5F.toInt()
+                else if (group < 0 && index == cur) 0x66FF5A5F else Color.TRANSPARENT)
         }
     }
 
@@ -397,6 +443,10 @@ class OverlayService : Service() {
                 mk("A${k + 1}", a, "px", "py", 9, null)
             }
         }
+        presets.objects().forEachIndexed { i, weapon ->
+            val w = weapon.getJSONObject("w")
+            mk(weapon.getString("n"), w, "x", "y", size(w)) { commit(); cur = i; prefs.edit().putInt("cur", i).apply(); sel = w; showMarkers() }
+        }
         m.getJSONArray("p").objects().forEach { b ->
             mk(b.getString("n"), b, "x", "y", size(b)) { pick(b) }
             val subs = b.getJSONArray("s").objects()
@@ -419,7 +469,8 @@ class OverlayService : Service() {
             val subs = b.getJSONArray("s")
             subs.objects().forEachIndexed { j, c -> if (c === o) { page = "s${i}_$j"; list = subs; index = j } }
         }
-        if (index < 0) return
+        if (o === m.getJSONObject("w")) page = "main"
+        if (page.isEmpty()) return
         val bar = LinearLayout(this).apply {
             setPadding(dp(4), dp(2), dp(4), dp(2))
             background = GradientDrawable().apply { cornerRadius = dp(20).toFloat(); setColor(0xF2111214.toInt()) }
@@ -439,7 +490,7 @@ class OverlayService : Service() {
             val a = o.getJSONArray("a")
             commit(); a.put(newAction(a.length())); showMarkers()
         })
-        bar.addView(btn("Delete", R.drawable.ic_delete) { commit(); list.remove(index); sel = null; showMarkers() })
+        if (index >= 0) bar.addView(btn("Delete", R.drawable.ic_delete) { commit(); list.remove(index); sel = null; showMarkers() })
         val lp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
         lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; lp.y = dp(8)
         wm.addView(bar, lp); tool = bar
@@ -576,7 +627,7 @@ class OverlayService : Service() {
         if (!active) return
         val b = presets.getJSONObject(cur).getJSONArray("p").optJSONObject(curP)
         val sub = b?.getJSONArray("s")?.optJSONObject(curS)
-        v.text = (b?.getString("n") ?: "Default") + (sub?.let { " - " + it.getString("n") } ?: "")
+        v.text = presets.getJSONObject(cur).getString("n") + " · " + (b?.getString("n") ?: "Default") + (sub?.let { " - " + it.getString("n") } ?: "")
     }
 
     private fun slider(to: LinearLayout, title: String, from: Int, max: Int, v: Int, set: (Int) -> Unit) {
@@ -636,7 +687,7 @@ class OverlayService : Service() {
         nav.forEach { (k, b) -> b.backgroundTintList = ColorStateList.valueOf(if (k == tab) BLUE else GREY) }
         // hanya halaman nama preset yang butuh fokus untuk keyboard
         val lp = root.layoutParams as WindowManager.LayoutParams
-        val focus = if (key.startsWith("p") && key != "profiles" || key.startsWith("s")) 0
+        val focus = if (key == "main" || key.startsWith("p") && key != "profiles" || key.startsWith("s")) 0
             else WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
         lp.flags = focus or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
@@ -661,7 +712,7 @@ class OverlayService : Service() {
             side.addView(it, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
             if (k.isNotEmpty()) nav[k] = it
         }
-        tab("profiles", "Profiles", R.drawable.ic_menu) { go("profiles") }
+        tab("profiles", "Weapons", R.drawable.ic_menu) { go("profiles") }
         tab("main", "Buttons", R.drawable.ic_tune) { go("main") }
         tab("cross", "Crosshair", R.drawable.ic_aim) { go("cross") }
         tab("config", "Configs", R.drawable.ic_save) { go("config") }
@@ -722,12 +773,13 @@ class OverlayService : Service() {
                     trash { f.delete(); refresh() })
             }
         } else if (key == "profiles") {
-            row(box, "Profiles", add("New profile") {
+            row(box, "Weapons", add("New weapon") {
                 addPreset(); refresh()
             })
             fun use(i: Int) { cur = i; prefs.edit().putInt("cur", i).apply(); invalidate(); go("main") }
-            for (i in 0 until presets.length()) row(card(box), "Profile ${i + 1}" + if (i == cur) "  •" else "",
+            for (i in 0 until presets.length()) row(card(box), presets.getJSONObject(i).getString("n") + if (i == cur) "  •" else "",
                 btn("Edit", R.drawable.ic_edit) { use(i) },
+                btn("Copy", R.drawable.ic_copy) { copyWeapon(i); refresh() },
                 trash {
                     if (presets.length() == 1) toast("Keep at least one")
                     else { presets.remove(i); cur = 0; prefs.edit().putInt("cur", 0).apply(); refresh() }
@@ -811,7 +863,7 @@ class OverlayService : Service() {
             if (!sub) {
                 row(box, "Stances")
                 subs.objects().forEachIndexed { i, c ->
-                    row(card(box), c.getString("n"), edit("s${n[0]}_$i"), trash { subs.remove(i); refresh() })
+                    row(card(box), c.getString("n"), edit("s${n[0]}_$i"), btn("Copy", R.drawable.ic_copy) { copyButton(subs, i); refresh() }, trash { subs.remove(i); refresh() })
                 }
                 val line = LinearLayout(this)
                 listOf("Crouch", "Prone", "Custom").forEach { name ->
@@ -822,19 +874,33 @@ class OverlayService : Service() {
                 box.addView(line)
             }
         } else {
-            row(box, "Profile ${cur + 1}")
+            row(box, "Weapon")
+            val head = card(box)
+            head.addView(EditText(ui3).apply {
+                setText(m.getString("n")); setTextColor(FG); textSize = 14f; setSingleLine()
+                filters = arrayOf(InputFilter.LengthFilter(12))
+                addTextChangedListener(object : TextWatcher {
+                    override fun afterTextChanged(e: Editable) {
+                        m.put("n", e.toString()); save()
+                        pages.remove("profiles")?.let { content.removeView(it) }
+                    }
+                    override fun beforeTextChanged(c: CharSequence?, a: Int, n: Int, x: Int) {}
+                    override fun onTextChanged(c: CharSequence?, a: Int, n: Int, x: Int) {}
+                })
+            })
+            head.addView(passSwitch(m.getJSONObject("w")))
             row(box, "Triggers", add("New trigger") {
                 t.put(newTrigger(t.length())); refresh()
             })
             t.objects().forEachIndexed { i, g ->
                 row(card(box), "${i + 1}   " + g.getJSONArray("a").objects().joinToString(" + ") { names[it.getInt("mode")] },
-                    edit("t$i"), trash { t.remove(i); refresh() })
+                    edit("t$i"), btn("Copy", R.drawable.ic_copy) { copyTrigger(m, i); refresh() }, trash { t.remove(i); refresh() })
             }
             row(box, "Presets", add("New preset") {
                 p.put(newButton(p.length())); refresh()
             })
             p.objects().forEachIndexed { i, b ->
-                row(card(box), b.getString("n"), edit("p$i"), trash { p.remove(i); refresh() })
+                row(card(box), b.getString("n"), edit("p$i"), btn("Copy", R.drawable.ic_copy) { copyButton(p, i); refresh() }, trash { p.remove(i); refresh() })
             }
         }
         return box
@@ -865,31 +931,35 @@ class OverlayService : Service() {
                 if (rot == Surface.ROTATION_270) "1" else "0", "${s.x * 1000 / s.y}")
             fun pm(o: JSONObject, k: String) = (o.getDouble(k) * 1000).toInt().toString()
             fun radius(o: JSONObject) = "${size(o) * 5}"
-            val macroNow = presets.getJSONObject(cur)
-            val base = HashMap<String, Int>()
-            for (g in macroNow.getJSONArray("t").objects()) {
-                var delay = 0
-                for (x in g.getJSONArray("a").objects()) base[x.getString("id")] =
-                    if (x.getInt("mode") == 5) { delay += x.getInt("val"); delay } else x.getInt("val")
-            }
-            for (g in macroNow.getJSONArray("t").objects()) for (x in g.getJSONArray("a").objects())
-                a += listOf("T", "${x.getInt("mode")}", pm(g, "tx"), pm(g, "ty"), radius(g),
-                    pm(x, "px"), pm(x, "py"), "${base[x.getString("id")]}", blocks(g))
-            macroNow.getJSONArray("p").objects().forEachIndexed { i, b ->
-                val set = b.getJSONObject("v")
-                fun vals(child: JSONObject?) = actions(macroNow).map {
-                    val id = it.getString("id")
-                    val own = set.optInt(id, base[id]!!)
-                    "${child?.optInt(id, own) ?: own}"
+            presets.objects().forEach { weapon ->
+                val w = weapon.getJSONObject("w")
+                a += listOf("W", pm(w, "x"), pm(w, "y"), radius(w), blocks(w))
+                val base = HashMap<String, Int>()
+                val triggers = weapon.getJSONArray("t").objects()
+                for (g in triggers) {
+                    var delay = 0
+                    for (x in g.getJSONArray("a").objects()) base[x.getString("id")] =
+                        if (x.getInt("mode") == 5) { delay += x.getInt("val"); delay } else x.getInt("val")
                 }
-                a += listOf("P", pm(b, "x"), pm(b, "y"), radius(b), blocks(b)) + vals(null)
-                b.getJSONArray("s").objects().forEach {
-                    a += listOf("C", "$i", pm(it, "x"), pm(it, "y"), radius(it), blocks(it)) + vals(it.getJSONObject("v"))
+                for (g in triggers) for (x in g.getJSONArray("a").objects())
+                    a += listOf("T", "${x.getInt("mode")}", pm(g, "tx"), pm(g, "ty"), radius(g),
+                        pm(x, "px"), pm(x, "py"), "${base[x.getString("id")]}", blocks(g))
+                weapon.getJSONArray("p").objects().forEachIndexed { i, b ->
+                    val set = b.getJSONObject("v")
+                    fun vals(child: JSONObject?) = actions(weapon).map {
+                        val id = it.getString("id")
+                        val own = set.optInt(id, base[id]!!)
+                        "${child?.optInt(id, own) ?: own}"
+                    }
+                    a += listOf("P", pm(b, "x"), pm(b, "y"), radius(b), blocks(b)) + vals(null)
+                    b.getJSONArray("s").objects().forEach {
+                        a += listOf("C", "$i", pm(it, "x"), pm(it, "y"), radius(it), blocks(it)) + vals(it.getJSONObject("v"))
+                    }
                 }
             }
             curP = prefs.getInt("p$cur", -1); curS = prefs.getInt("s$cur", -1)
-            a += listOf("I", "$curP", "$curS")
-            runRot = rot; touches = ""
+            a += listOf("I", "$cur", "$curP", "$curS")
+            runRot = rot; touches = "-"
             m.start(a.toTypedArray())
             active = true
             toast("Macro on. Lift all fingers")

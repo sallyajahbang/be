@@ -87,11 +87,11 @@ static void to_land(int x, int y, double *lx, double *ly) {
     *ly = flip ? u : 1 - u;
 }
 
-struct trig { int mode, slot, down, was, pending, block; double tx, ty, r, px, py, val, cur, next, fire; };
-struct button { int parent, block; double x, y, r, *val; };
+struct trig { int mode, slot, down, was, pending, block, grp; double base0; double tx, ty, r, px, py, val, cur, next, fire; };
+struct button { int parent, block, grp; double x, y, r, *val; };
 static double aspect;
 static struct trig *tr;
-static struct button *bt;
+static struct button *bt, *sw; // sw = tombol ganti senjata
 
 // area kotak: r = setengah sisi
 static int near(double x, double y, double a, double b, double r) { return fabs((x - a) * aspect) < r && fabs(y - b) < r; }
@@ -126,24 +126,31 @@ int main(int argc, char **argv) {
     flip = atoi(argv[1]); aspect = num(argv[2], 1000);
     int nb = 0, nt = 0, ip = -1, is = -1;
     tr = calloc(argc, sizeof *tr); bt = calloc(argc, sizeof *bt);
-    int *parent_at = calloc(argc, sizeof *parent_at);
+    int *parent_at = calloc(argc, sizeof *parent_at), *first = calloc(argc, sizeof *first);
+    sw = calloc(argc, sizeof *sw);
+    int ng = 0, gr = 0;
     for (int i = 3; i < argc;) {
-        if (argv[i][0] == 'T' && i + 8 < argc && !nb) {
+        if (argv[i][0] == 'W' && i + 4 < argc) {
+            struct button *w = &sw[ng];
+            w->x = num(argv[i + 1], 1000); w->y = num(argv[i + 2], 1000); w->r = num(argv[i + 3], 1000);
+            w->block = atoi(argv[i + 4]); first[ng++] = nt; i += 5;
+        } else if (argv[i][0] == 'T' && i + 8 < argc && ng) {
             struct trig *t = &tr[nt];
             nt++; t->mode = atoi(argv[i + 1]);
             t->tx = num(argv[i + 2], 1000); t->ty = num(argv[i + 3], 1000); t->r = num(argv[i + 4], 1000);
-            t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 1); t->block = atoi(argv[i + 8]);
+            t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 1); t->block = atoi(argv[i + 8]); t->grp = ng - 1; t->base0 = t->val;
             i += 9;
-        } else if ((argv[i][0] == 'P' || argv[i][0] == 'C') && i + 4 + nt + (argv[i][0] == 'C') < argc) {
+        } else if ((argv[i][0] == 'P' || argv[i][0] == 'C') && ng && i + 4 + nt - first[ng - 1] + (argv[i][0] == 'C') < argc) {
             struct button *b = &bt[nb++];
-            b->parent = -1; b->val = calloc(argc, sizeof *b->val);
+            b->grp = ng - 1; b->parent = -1; b->val = calloc(argc, sizeof *b->val);
             if (argv[i][0] == 'C') b->parent = atoi(argv[++i]);
             b->x = num(argv[i + 1], 1000); b->y = num(argv[i + 2], 1000); b->r = num(argv[i + 3], 1000);
-            for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 5 + k], 1);
+            int from = first[b->grp], count = nt - from;
+            for (int k = 0; k < count; k++) b->val[from + k] = num(argv[i + 5 + k], 1);
             b->block = atoi(argv[i + 4]);
-            i += 5 + nt;
-        } else if (argv[i][0] == 'I' && i + 2 < argc) {
-            ip = atoi(argv[i + 1]); is = atoi(argv[i + 2]); i += 3;
+            i += 5 + count;
+        } else if (argv[i][0] == 'I' && i + 3 < argc) {
+            gr = atoi(argv[i + 1]); ip = atoi(argv[i + 2]); is = atoi(argv[i + 3]); i += 4;
         } else die("bad argument");
     }
 
@@ -168,21 +175,21 @@ int main(int argc, char **argv) {
     ioctl(in, EVIOCGABS(ABS_MT_SLOT), &as);
     emit(EV_ABS, ABS_MT_SLOT, as.value);
     emit(EV_SYN, SYN_REPORT, 0);
-    puts("jalan 0 0"); fflush(stdout);
 
     int slot = as.value, n = 0, cp = -1, cs = -1, np = 0;
     unsigned used = 0;
     int nslot = top < 6 ? top : 6; // sisakan slot untuk jari asli
-    for (int p = 0; p < nb; p++) if (bt[p].parent < 0) parent_at[np++] = p;
+    if (gr < 0 || gr >= ng) gr = 0;
+    for (int p = 0; p < nb; p++) if (bt[p].grp == gr && bt[p].parent < 0) parent_at[np++] = p;
     // pulihkan preset terakhir
     if (ip >= 0 && ip < np) {
         int set = parent_at[ip], order = 0;
         cp = ip;
         for (int q = 0; q < nb; q++)
-            if (bt[q].parent == ip && order++ == is) { set = q; cs = is; }
-        for (int k = 0; k < nt; k++) tr[k].val = bt[set].val[k];
-        printf("jalan %d %d\n", cp + 1, cs + 1); fflush(stdout);
+            if (bt[q].grp == gr && bt[q].parent == ip && order++ == is) { set = q; cs = is; }
+        for (int k = 0; k < nt; k++) if (tr[k].grp == gr) tr[k].val = bt[set].val[k];
     }
+    printf("jalan %d %d %d \n", gr + 1, cp + 1, cs + 1); fflush(stdout);
     int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0}, held[32];
     double lx[32], ly[32];
     memset(held, 0, sizeof held);
@@ -231,10 +238,13 @@ int main(int argc, char **argv) {
                 blocked[i] = 0;
                 if (now() - beat >= 0.5) continue;
                 for (int k = 0; k < nt; k++)
-                    if (tr[k].block && near(lx[i], ly[i], tr[k].tx, tr[k].ty, tr[k].r)) blocked[i] = 1;
+                    if (tr[k].grp == gr && tr[k].block && near(lx[i], ly[i], tr[k].tx, tr[k].ty, tr[k].r)) blocked[i] = 1;
+                for (int w = 0; w < ng; w++)
+                    if (sw[w].block && near(lx[i], ly[i], sw[w].x, sw[w].y, sw[w].r)) blocked[i] = 1;
                 int pn = 0;
                 for (int p = 0; p < nb; p++) {
                     int top_button = bt[p].parent < 0, idx = top_button ? pn++ : bt[p].parent;
+                    if (bt[p].grp != gr) { if (top_button) pn--; continue; }
                     if ((top_button || idx == cp) && bt[p].block
                         && near(lx[i], ly[i], bt[p].x, bt[p].y, bt[p].r)) blocked[i] = 1;
                 }
@@ -260,8 +270,19 @@ int main(int argc, char **argv) {
             for (int i = 0; i < 32; i++) if (gone[i]) { gone[i] = 0; if (!fresh[i]) blocked[i] = 0; }
             for (int i = 0; i < 32; i++) if (fresh[i]) {
                 fresh[i] = 0; held[i] = 1;
-                int pn = 0, hit = -1, set = -1;
+                int pn = 0, hit = -1, set = -1, weapon = -1;
+                for (int w = 0; w < ng; w++)
+                    if (near(lx[i], ly[i], sw[w].x, sw[w].y, sw[w].r)) weapon = w;
+                if (weapon >= 0) {
+                    if (weapon != gr) {
+                        gr = weapon; cp = cs = -1; np = 0;
+                        for (int p = 0; p < nb; p++) if (bt[p].grp == gr && bt[p].parent < 0) parent_at[np++] = p;
+                        for (int k = 0; k < nt; k++) tr[k].val = tr[k].base0;
+                    }
+                    continue;
+                }
                 for (int p = 0; p < nb; p++) {
+                    if (bt[p].grp != gr) continue;
                     int top_button = bt[p].parent < 0, idx = top_button ? pn++ : bt[p].parent;
                     if (!top_button && idx != cp) continue;
                     if (near(lx[i], ly[i], bt[p].x, bt[p].y, bt[p].r)) { hit = p; break; }
@@ -272,15 +293,15 @@ int main(int argc, char **argv) {
                     cs = -1; set = hit;
                 } else {
                     int order = 0;
-                    for (int q = 0; q < hit; q++) if (bt[q].parent == cp) order++;
+                    for (int q = 0; q < hit; q++) if (bt[q].grp == gr && bt[q].parent == cp) order++;
                     // ketuk lagi = kembali berdiri (nilai preset induk)
                     if (cs == order) { cs = -1; set = parent_at[cp]; } else { cs = order; set = hit; }
                 }
-                for (int k = 0; k < nt; k++) tr[k].val = bt[set].val[k];
+                for (int k = 0; k < nt; k++) if (tr[k].grp == gr) tr[k].val = bt[set].val[k];
             }
             // laporkan preset aktif + titik jari yang sedang menekan (untuk warna tombol)
             char msg[512];
-            int len = snprintf(msg, sizeof msg, "jalan %d %d ", cp + 1, cs + 1);
+            int len = snprintf(msg, sizeof msg, "jalan %d %d %d ", gr + 1, cp + 1, cs + 1);
             for (int i = 0; i < 32 && len < 480; i++) if (held[i])
                 len += snprintf(msg + len, sizeof msg - len, "%d,%d;", (int)(lx[i] * 1000), (int)(ly[i] * 1000));
             if (strcmp(msg, sent)) { strcpy(sent, msg); puts(msg); fflush(stdout); }
@@ -295,8 +316,8 @@ int main(int argc, char **argv) {
         for (int k = 0; k < nt; k++) {
             struct trig *g = &tr[k];
             int on = 0;
-            if (!live) { g->pending = 0; g->fire = 0; }
-            for (int i = 0; i < 32; i++) if (live && held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
+            if (!live || g->grp != gr) { g->pending = 0; g->fire = 0; }
+            for (int i = 0; i < 32; i++) if (live && g->grp == gr && held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
             // 0 geser, 1 rapid, 2 tap, 3 tahan, 4 tap saat tekan dan lepas, 5 tap berurutan
             int tap = g->mode == 2 || g->mode >= 4, edge = on && !g->was, fall = !on && g->was;
             g->was = on;
