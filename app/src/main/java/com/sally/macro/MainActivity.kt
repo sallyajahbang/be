@@ -38,6 +38,15 @@ class MainActivity : AppCompatActivity() {
             applySkin()
         } catch (e: Exception) { toast("Cannot open image") }
     }
+    private val pickConfig = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) try {
+            val text = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+            require(org.json.JSONArray(org.json.JSONObject(text).getString("data")).length() > 0)
+            val dir = java.io.File(filesDir, "configs").apply { mkdirs() }
+            java.io.File(dir, "Import ${System.currentTimeMillis() / 1000}.json").writeText(text)
+            toast("Imported. Load it from Configs")
+        } catch (e: Exception) { toast("Invalid config file") }
+    }
     private lateinit var page: ScrollView
 
     private fun applySkin() { page.background = Skin.of(this, 0f) }
@@ -48,6 +57,7 @@ class MainActivity : AppCompatActivity() {
         page = ScrollView(this).apply { fitsSystemWindows = true; addView(root) }
         setContentView(page)
         applySkin()
+        if (s == null && intent.getBooleanExtra("import", false)) pickConfig.launch("*/*")
         Shizuku.addBinderReceivedListenerSticky(received)
         Shizuku.addBinderDeadListener(dead)
         Shizuku.addRequestPermissionResultListener(result)
@@ -115,6 +125,10 @@ class MainActivity : AppCompatActivity() {
             button("Remove background", R.drawable.ic_delete, Skin.file(context).exists()) {
                 Skin.file(context).delete(); applySkin(); refresh()
             }
+        }
+
+        card("Configs").apply {
+            button("Import .json", R.drawable.ic_add) { pickConfig.launch("*/*") }
         }
 
         card("Game mode").apply {

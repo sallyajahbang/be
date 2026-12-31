@@ -87,11 +87,11 @@ static void to_land(int x, int y, double *lx, double *ly) {
     *ly = flip ? u : 1 - u;
 }
 
-struct trig { int mode, finger, down, done; double tx, ty, r, px, py, val, cur, next; };
-struct button { int parent; double x, y, r, val[6]; };
+struct trig { int mode, slot, down, was, pending; double tx, ty, r, px, py, val, cur, next, fire; };
+struct button { int parent; double x, y, r, *val; };
 static double aspect;
-static struct trig tr[6];
-static struct button bt[30];
+static struct trig *tr;
+static struct button *bt;
 
 static int near(double x, double y, double a, double b, double r) { return hypot((x - a) * aspect, y - b) < r; }
 // tekanan/ukuran sentuh: tanpa ini tekanan 0 dianggap hover
@@ -124,17 +124,18 @@ int main(int argc, char **argv) {
     if (argc < 3) die("missing arguments");
     flip = atoi(argv[1]); aspect = num(argv[2], 1000);
     int nb = 0, nt = 0, ip = -1, is = -1;
+    tr = calloc(argc, sizeof *tr); bt = calloc(argc, sizeof *bt);
+    int *parent_at = calloc(argc, sizeof *parent_at);
     for (int i = 3; i < argc;) {
-        if (argv[i][0] == 'T' && i + 7 < argc && nt < 6 && !nb) {
+        if (argv[i][0] == 'T' && i + 7 < argc && !nb) {
             struct trig *t = &tr[nt];
-            t->finger = nt++; t->mode = atoi(argv[i + 1]);
+            nt++; t->mode = atoi(argv[i + 1]);
             t->tx = num(argv[i + 2], 1000); t->ty = num(argv[i + 3], 1000); t->r = num(argv[i + 4], 1000);
             t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 1);
             i += 8;
-        } else if ((argv[i][0] == 'P' || argv[i][0] == 'C') && nb < 30
-                   && i + 3 + nt + (argv[i][0] == 'C') < argc) {
+        } else if ((argv[i][0] == 'P' || argv[i][0] == 'C') && i + 3 + nt + (argv[i][0] == 'C') < argc) {
             struct button *b = &bt[nb++];
-            b->parent = -1;
+            b->parent = -1; b->val = calloc(argc, sizeof *b->val);
             if (argv[i][0] == 'C') b->parent = atoi(argv[++i]);
             b->x = num(argv[i + 1], 1000); b->y = num(argv[i + 2], 1000); b->r = num(argv[i + 3], 1000);
             for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 4 + k], 1);
@@ -167,7 +168,9 @@ int main(int argc, char **argv) {
     emit(EV_SYN, SYN_REPORT, 0);
     puts("jalan 0 0"); fflush(stdout);
 
-    int slot = as.value, n = 0, cp = -1, cs = -1, np = 0, parent_at[30];
+    int slot = as.value, n = 0, cp = -1, cs = -1, np = 0;
+    unsigned used = 0;
+    int nslot = top < 6 ? top : 6; // sisakan slot untuk jari asli
     for (int p = 0; p < nb; p++) if (bt[p].parent < 0) parent_at[np++] = p;
     // pulihkan preset terakhir
     if (ip >= 0 && ip < np) {
@@ -247,32 +250,44 @@ int main(int argc, char **argv) {
         if (dt < 0.008) continue;
         last = t;
         int wrote = 0;
+        unsigned freed = 0;
         for (int k = 0; k < nt; k++) {
             struct trig *g = &tr[k];
-            int v = top - g->finger, on = 0;
+            int on = 0;
             for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
-            // mode 0 = geser, 1 = rapid fire, 2 = tap sekali, 3 = tahan
-            if (!on && !g->down) g->done = 0;
+            // 0 geser, 1 rapid, 2 tap, 3 tahan, 4 tap saat tekan dan lepas, 5 tap berurutan
+            int tap = g->mode == 2 || g->mode >= 4, edge = on && !g->was, fall = !on && g->was;
+            g->was = on;
+            if (edge && (g->mode == 2 || g->mode == 4)) g->pending++;
+            if (fall && g->mode == 4) g->pending++;
+            if (edge && g->mode == 5) g->fire = t + g->val / 1000;
+            if (g->fire > 0 && t >= g->fire) { g->pending++; g->fire = 0; }
             double half = 0.5 / (g->val < 1 ? 1 : g->val);
             // jadwal berbasis waktu sebelumnya agar kecepatan rata-rata sesuai label
             double base = t - g->next > half ? t : g->next;
-            if (on && !g->down && !g->done && t >= g->next) {
-                g->cur = g->py; g->down = 1; g->next = g->mode == 2 ? t + 0.05 : base + half;
-                g->done = g->mode == 2;
+            if (!g->down && (tap ? g->pending > 0 : on) && t >= g->next) {
+                int s = 0;
+                while (s < nslot && (used >> s & 1)) s++;
+                if (s == nslot) continue;
+                used |= 1u << s; g->slot = s;
+                g->cur = g->py; g->down = 1;
+                if (tap) g->pending--;
+                g->next = tap ? t + 0.04 : base + half;
                 next_id = next_id % 30000 + 1;
-                vmove(v, g->px, g->py, 30000 + next_id); wrote = 1;
-            } else if (g->down && (g->mode == 2 ? t >= g->next : !on
+                vmove(top - s, g->px, g->py, 30000 + next_id); wrote = 1;
+            } else if (g->down && (tap ? t >= g->next : !on
                        || (g->mode == 1 && t >= g->next)
                        || (g->mode == 0 && (g->cur - g->py > 0.25 || g->cur > 0.97)))) {
-                emit(EV_ABS, ABS_MT_SLOT, v);
+                emit(EV_ABS, ABS_MT_SLOT, top - g->slot);
                 emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
-                g->down = 0; wrote = 1;
-                g->next = g->mode == 1 ? base + half : t + 0.02;
+                freed |= 1u << g->slot; g->down = 0; wrote = 1;
+                g->next = g->mode == 1 ? base + half : t + (tap ? 0.03 : 0.02);
             } else if (g->down && g->mode == 0) {
                 g->cur += g->val * 0.005 * dt;
-                vmove(v, g->px, g->cur, 0); wrote = 1;
+                vmove(top - g->slot, g->px, g->cur, 0); wrote = 1;
             }
         }
+        used &= ~freed;
         if (wrote) {
             emit(EV_ABS, ABS_MT_SLOT, slot);
             emit(EV_SYN, SYN_REPORT, 0);

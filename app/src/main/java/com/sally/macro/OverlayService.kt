@@ -169,13 +169,13 @@ class OverlayService : Service() {
     private fun newId() = java.util.UUID.randomUUID().toString().take(8)
 
     private fun newAction(n: Int) = JSONObject().put("id", newId()).put("mode", 0).put("val", 100).put("u", 1)
-        .put("px", 0.65 - n * 0.07).put("py", 0.35)
+        .put("px", 0.65 - n % 8 * 0.07).put("py", 0.35)
 
-    private fun newTrigger(n: Int) = JSONObject().put("tx", 0.85 - n / 4 * 0.1).put("ty", 0.72 - n % 4 * 0.18)
+    private fun newTrigger(n: Int) = JSONObject().put("tx", 0.85 - n / 4 % 6 * 0.1).put("ty", 0.72 - n % 4 * 0.18)
         .put("a", JSONArray().put(newAction(n)))
 
-    private fun newButton(n: Int) = JSONObject().put("n", "Preset ${n + 1}").put("x", 0.35 + n * 0.08)
-        .put("y", 0.12).put("v", JSONObject()).put("s", JSONArray())
+    private fun newButton(n: Int) = JSONObject().put("n", "Preset ${n + 1}").put("x", 0.35 + n % 7 * 0.08)
+        .put("y", 0.12 + n / 7 % 4 * 0.12).put("v", JSONObject()).put("s", JSONArray())
 
     private fun addPreset() {
         presets.put(JSONObject().put("t", JSONArray().put(newTrigger(0))).put("p", JSONArray()))
@@ -250,6 +250,33 @@ class OverlayService : Service() {
             v.visibility = if (show && (parent < 0 || !active || parent == curP)) View.VISIBLE else View.GONE
     }
 
+    private class CrossView(c: Context, val shape: Int) : View(c) {
+        private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.RED }
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            val w = width.toFloat(); val m = w / 2
+            paint.strokeWidth = maxOf(2f, w / 10)
+            paint.style = if (shape == 0 || shape == 3) android.graphics.Paint.Style.FILL
+                else android.graphics.Paint.Style.STROKE
+            val path = android.graphics.Path()
+            when (shape) {
+                1 -> { canvas.drawLine(m, 0f, m, w, paint); canvas.drawLine(0f, m, w, m, paint) }
+                2 -> { canvas.drawCircle(m, m, m - paint.strokeWidth, paint); canvas.drawPoint(m, m, paint) }
+                3 -> {
+                    path.moveTo(m, w * 0.9f)
+                    path.cubicTo(-w * 0.25f, w * 0.45f, w * 0.15f, -w * 0.1f, m, w * 0.3f)
+                    path.cubicTo(w * 0.85f, -w * 0.1f, w * 1.25f, w * 0.45f, m, w * 0.9f)
+                    canvas.drawPath(path, paint)
+                }
+                4 -> {
+                    path.moveTo(m, 2f); path.lineTo(w - 2, m); path.lineTo(m, w - 2); path.lineTo(2f, m); path.close()
+                    canvas.drawPath(path, paint)
+                }
+                5 -> { canvas.drawLine(0f, m, w, m, paint); canvas.drawLine(m, m, m, w, paint) }
+                else -> canvas.drawCircle(m, m, m, paint)
+            }
+        }
+    }
+
     private fun save() = prefs.edit().putString("presets", presets.toString()).apply()
 
     private fun screen() = Point().also { wm.defaultDisplay.getRealSize(it) }
@@ -294,7 +321,7 @@ class OverlayService : Service() {
         markers.add(Marker(v, lp, obj, kx, ky))
     }
 
-    private val names = listOf("Pull", "Rapid", "Tap", "Hold")
+    private val names = listOf("Pull", "Rapid", "Tap", "Hold", "On/Off", "Step")
 
     // ---- mode edit posisi ----
     private var sel: JSONObject? = null
@@ -377,7 +404,7 @@ class OverlayService : Service() {
         bar.addView(btn("Bigger", R.drawable.ic_add) { resize(1) })
         if (page.startsWith("t")) bar.addView(btn("Add action", R.drawable.ic_bolt) {
             val a = o.getJSONArray("a")
-            if (actions(m).size >= 6) toast("Max 6 actions") else { commit(); a.put(newAction(a.length())); showMarkers() }
+            commit(); a.put(newAction(a.length())); showMarkers()
         })
         bar.addView(btn("Delete", R.drawable.ic_delete) { commit(); list.remove(index); sel = null; showMarkers() })
         val lp = params(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT)
@@ -445,12 +472,8 @@ class OverlayService : Service() {
         cross?.let { wm.removeView(it) }; cross = null
         val s = screen()
         if (!prefs.getBoolean("x_on", false) || editing || s.x < s.y) return
-        val v = View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL; setColor(Color.RED); setStroke(1, Color.WHITE)
-            }
-        }
-        val d = dp(prefs.getInt("x_size", 5))
+        val v = CrossView(this, prefs.getInt("x_shape", 0))
+        val d = dp(prefs.getInt("x_size", 12))
         val lp = params(d, d)
         lp.gravity = Gravity.CENTER; lp.y = dp(prefs.getInt("x_y", 0))
         lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -458,25 +481,53 @@ class OverlayService : Service() {
         wm.addView(v, lp); cross = v
     }
 
-    private fun configs() = JSONArray(prefs.getString("configs", "[]"))
+    private fun configDir() = java.io.File(filesDir, "configs").apply { mkdirs() }
 
-    private fun saveConfig() {
-        val name = java.text.SimpleDateFormat("MMM d, HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-        val c = JSONObject().put("n", name).put("data", presets.toString()).put("cur", cur)
-            .put("on", prefs.getBoolean("x_on", false)).put("y", prefs.getInt("x_y", 0))
-            .put("size", prefs.getInt("x_size", 5))
-        prefs.edit().putString("configs", configs().put(c).toString()).apply()
+    private fun configs(): List<java.io.File> {
+        // pindahkan config versi lama ke file
+        prefs.getString("configs", null)?.let { old ->
+            val list = JSONArray(old)
+            for (i in 0 until list.length()) list.getJSONObject(i).let {
+                java.io.File(configDir(), it.getString("n").replace(':', '.') + ".json").writeText(it.toString())
+            }
+            prefs.edit().remove("configs").apply()
+        }
+        return configDir().listFiles()?.sortedByDescending { it.lastModified() } ?: emptyList()
     }
 
-    private fun loadConfig(c: JSONObject) {
-        presets = JSONArray(c.getString("data"))
-        cur = c.getInt("cur").coerceIn(0, presets.length() - 1)
-        val e = prefs.edit().putInt("cur", cur).putBoolean("x_on", c.getBoolean("on"))
-            .putInt("x_y", c.getInt("y")).putInt("x_size", c.getInt("size"))
-        for (i in 0 until 4) e.remove("p$i").remove("s$i")
-        e.apply()
-        migrate(); invalidate()
-        toast("Config loaded")
+    private fun saveConfig() {
+        val name = java.text.SimpleDateFormat("MMM d HH.mm.ss", java.util.Locale.US).format(java.util.Date())
+        val c = JSONObject().put("data", presets.toString()).put("cur", cur)
+            .put("on", prefs.getBoolean("x_on", false)).put("y", prefs.getInt("x_y", 0))
+            .put("size", prefs.getInt("x_size", 12)).put("shape", prefs.getInt("x_shape", 0))
+        java.io.File(configDir(), "$name.json").writeText(c.toString())
+    }
+
+    private fun share(f: java.io.File) {
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "com.sally.macro.files", f)
+        val send = Intent(Intent.ACTION_SEND).setType("application/json").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri(f.name, uri)
+        closePopup()
+        startActivity(Intent.createChooser(send, "Share config")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
+
+    private fun loadConfig(f: java.io.File) {
+        val old = presets
+        try {
+            val c = JSONObject(f.readText())
+            presets = JSONArray(c.getString("data"))
+            require(presets.length() > 0)
+            migrate()
+            cur = c.optInt("cur").coerceIn(0, presets.length() - 1)
+            val e = prefs.edit().putInt("cur", cur).putBoolean("x_on", c.optBoolean("on"))
+                .putInt("x_y", c.optInt("y")).putInt("x_size", c.optInt("size", 12))
+                .putInt("x_shape", c.optInt("shape"))
+            prefs.all.keys.filter { it.matches(Regex("[ps]\\d+")) }.forEach { e.remove(it) }
+            e.apply()
+            invalidate(); toast("Config loaded")
+        } catch (_: Exception) { presets = old; save(); toast("Invalid config file") }
     }
 
     private fun drawLabel() {
@@ -561,7 +612,11 @@ class OverlayService : Service() {
         drawRings()
     }
 
-    private fun go(k: String) { key = k; showPopup() }
+    private fun go(k: String) {
+        // daftar file bisa berubah dari luar (import)
+        if (k == "config") pages.remove(k)?.let { content.removeView(it) }
+        key = k; showPopup()
+    }
 
     private fun buildPopup(): View {
         val root = LinearLayout(this).apply {
@@ -609,19 +664,33 @@ class OverlayService : Service() {
                 setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("x_on", on).apply(); drawCross() }
             })
             slider(c, "Up / Down", -150, 150, -prefs.getInt("x_y", 0)) { prefs.edit().putInt("x_y", -it).apply(); drawCross() }
-            slider(c, "Size", 2, 20, prefs.getInt("x_size", 5)) { prefs.edit().putInt("x_size", it).apply(); drawCross() }
+            val shapes = LinearLayout(this); val shapes2 = LinearLayout(this)
+            val picks = mutableListOf<MaterialButton>()
+            listOf("Dot", "Cross", "Circle", "Love", "Diamond", "T").forEachIndexed { i, name ->
+                val b = btn(name, 0, if (prefs.getInt("x_shape", 0) == i) BLUE else GREY, text = true) {
+                    prefs.edit().putInt("x_shape", i).apply(); drawCross()
+                    picks.forEachIndexed { k, p -> p.backgroundTintList = ColorStateList.valueOf(if (k == i) BLUE else GREY) }
+                }
+                picks.add(b); (if (i < 3) shapes else shapes2).addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            c.addView(shapes); c.addView(shapes2)
+            slider(c, "Size", 4, 60, prefs.getInt("x_size", 12)) { prefs.edit().putInt("x_size", it).apply(); drawCross() }
         } else if (key == "config") {
             row(box, "Configs", btn("Save current", R.drawable.ic_save, BLUE, text = true) { saveConfig(); refresh() })
-            val all = configs()
-            for (i in all.length() - 1 downTo 0) {
-                val c = all.getJSONObject(i)
-                row(card(box), c.getString("n"),
-                    btn("Load", R.drawable.ic_check, BLUE) { loadConfig(c); showPopup(); draw() },
-                    trash { all.remove(i); prefs.edit().putString("configs", all.toString()).apply(); refresh() })
+            box.addView(btn("Import .json", R.drawable.ic_add, BLUE, text = true) {
+                closePopup()
+                startActivity(Intent(this, MainActivity::class.java).putExtra("import", true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+            })
+            configs().forEach { f ->
+                row(card(box), f.nameWithoutExtension,
+                    btn("Load", R.drawable.ic_check, BLUE) { loadConfig(f); showPopup(); draw() },
+                    btn("Share", R.drawable.ic_share) { share(f) },
+                    trash { f.delete(); refresh() })
             }
         } else if (key == "profiles") {
             row(box, "Profiles", add("New profile") {
-                if (presets.length() < 4) { addPreset(); refresh() } else toast("Max 4 profiles")
+                addPreset(); refresh()
             })
             fun use(i: Int) { cur = i; prefs.edit().putInt("cur", i).apply(); invalidate(); go("main") }
             for (i in 0 until presets.length()) row(card(box), "Profile ${i + 1}" + if (i == cur) "  •" else "",
@@ -633,22 +702,28 @@ class OverlayService : Service() {
         } else if (key.startsWith("t") && n.isNotEmpty() && n[0] < t.length()) {
             val g = t.getJSONObject(n[0]); val a = g.getJSONArray("a")
             row(box, "Trigger ${n[0] + 1}", back("main"), add("Add action") {
-                if (actions(m).size >= 6) toast("Max 6 actions") else { a.put(newAction(a.length())); refresh() }
+                a.put(newAction(a.length())); refresh()
+            })
+            box.addView(btn("Add tap step", R.drawable.ic_add, BLUE, text = true) {
+                if (a.objects().count { it.getInt("mode") == 5 } >= 6) toast("Max 6 steps")
+                else { a.put(newAction(a.length()).put("mode", 5)); refresh() }
             })
             a.objects().forEachIndexed { i, x ->
                 val c = card(box)
                 row(c, "Action ${i + 1}", trash { if (a.length() > 1) { a.remove(i); refresh() } else toast("Keep at least one") })
-                val types = LinearLayout(this); val value = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                val types = LinearLayout(this); val types2 = LinearLayout(this); val value = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
                 val chips = mutableListOf<MaterialButton>()
                 fun update() {
                     val mode = x.getInt("mode")
                     chips.forEachIndexed { k, b -> b.backgroundTintList = ColorStateList.valueOf(if (k == mode) BLUE else GREY) }
                     value.removeAllViews()
                     if (mode < 2) valueSlider(value, mode, x.getInt("val")) { x.put("val", it) }
+                    if (mode == 5) slider(value, "Delay ms", 0, 1000, x.getInt("val")) { x.put("val", it) }
                 }
                 names.forEachIndexed { k, name ->
                     val b = btn(name, 0, text = true) {
-                        if (k != x.getInt("mode")) {
+                        if (k == 5 && a.objects().count { it.getInt("mode") == 5 } >= 6) toast("Max 6 steps")
+                        else if (k != x.getInt("mode")) {
                             x.put("mode", k).put("val", if (k == 1) 10 else 100)
                             p.objects().forEach { b -> b.getJSONObject("v").remove(x.getString("id"))
                                 b.getJSONArray("s").objects().forEach { it.getJSONObject("v").remove(x.getString("id")) } }
@@ -656,9 +731,9 @@ class OverlayService : Service() {
                             update()
                         }
                     }
-                    chips.add(b); types.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+                    chips.add(b); (if (k < 3) types else types2).addView(b, LinearLayout.LayoutParams(0, -2, 1f))
                 }
-                c.addView(types); c.addView(value); update()
+                c.addView(types); c.addView(types2); c.addView(value); update()
             }
         } else if ((key.startsWith("p") || key.startsWith("s")) && n.isNotEmpty() && n[0] < p.length()) {
             val parent = p.getJSONObject(n[0]); val subs = parent.getJSONArray("s")
@@ -706,8 +781,7 @@ class OverlayService : Service() {
                 val line = LinearLayout(this)
                 listOf("Crouch", "Prone", "Custom").forEach { name ->
                     line.addView(btn(name, R.drawable.ic_add, BLUE, text = true) {
-                        if (subs.length() < 4) { subs.put(newButton(subs.length()).put("n", name).put("y", 0.3)); refresh() }
-                        else toast("Max 4 stances")
+                        subs.put(newButton(subs.length()).put("n", name).put("y", 0.3)); refresh()
                     }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
                 }
                 box.addView(line)
@@ -715,14 +789,14 @@ class OverlayService : Service() {
         } else {
             row(box, "Profile ${cur + 1}")
             row(box, "Triggers", add("New trigger") {
-                if (actions(m).size < 6) { t.put(newTrigger(t.length())); refresh() } else toast("Max 6 actions")
+                t.put(newTrigger(t.length())); refresh()
             })
             t.objects().forEachIndexed { i, g ->
                 row(card(box), "${i + 1}   " + g.getJSONArray("a").objects().joinToString(" + ") { names[it.getInt("mode")] },
                     edit("t$i"), trash { t.remove(i); refresh() })
             }
             row(box, "Presets", add("New preset") {
-                if (p.length() < 6) { p.put(newButton(p.length())); refresh() } else toast("Max 6 presets")
+                p.put(newButton(p.length())); refresh()
             })
             p.objects().forEachIndexed { i, b ->
                 row(card(box), b.getString("n"), edit("p$i"), trash { p.remove(i); refresh() })
@@ -750,14 +824,21 @@ class OverlayService : Service() {
             fun pm(o: JSONObject, k: String) = (o.getDouble(k) * 1000).toInt().toString()
             fun radius(o: JSONObject) = "${size(o) * 5}"
             val macroNow = presets.getJSONObject(cur)
+            val base = HashMap<String, Int>()
+            for (g in macroNow.getJSONArray("t").objects()) {
+                var delay = 0
+                for (x in g.getJSONArray("a").objects()) base[x.getString("id")] =
+                    if (x.getInt("mode") == 5) { delay += x.getInt("val"); delay } else x.getInt("val")
+            }
             for (g in macroNow.getJSONArray("t").objects()) for (x in g.getJSONArray("a").objects())
                 a += listOf("T", "${x.getInt("mode")}", pm(g, "tx"), pm(g, "ty"), radius(g),
-                    pm(x, "px"), pm(x, "py"), "${x.getInt("val")}")
+                    pm(x, "px"), pm(x, "py"), "${base[x.getString("id")]}")
             macroNow.getJSONArray("p").objects().forEachIndexed { i, b ->
                 val set = b.getJSONObject("v")
                 fun vals(child: JSONObject?) = actions(macroNow).map {
                     val id = it.getString("id")
-                    "${child?.optInt(id, set.optInt(id, it.getInt("val"))) ?: set.optInt(id, it.getInt("val"))}"
+                    val own = set.optInt(id, base[id]!!)
+                    "${child?.optInt(id, own) ?: own}"
                 }
                 a += listOf("P", pm(b, "x"), pm(b, "y"), radius(b)) + vals(null)
                 b.getJSONArray("s").objects().forEach {
