@@ -72,9 +72,9 @@ static void to_land(int x, int y, double *lx, double *ly) {
     *ly = flip ? u : 1 - u;
 }
 
-struct trig { int preset, mode, finger, down; double tx, ty, px, py, val, cur, next; };
+struct trig { int preset, mode, finger, down, done; double tx, ty, px, py, val, cur, next; };
 static double sw_x[4], sw_y[4], aspect;
-static struct trig tr[16];
+static struct trig tr[24];
 
 static int near(double x, double y, double a, double b) { return hypot((x - a) * aspect, y - b) < 0.08; }
 // tekanan/ukuran sentuh: tanpa ini tekanan 0 dianggap hover
@@ -110,7 +110,7 @@ int main(int argc, char **argv) {
         if (argv[i][0] == 'P' && i + 2 < argc && np < 4) {
             sw_x[np] = atoi(argv[i + 1]) / 1000.0; sw_y[np] = atoi(argv[i + 2]) / 1000.0;
             np++; per = 0; i += 3;
-        } else if (argv[i][0] == 'T' && i + 6 < argc && np && nt < 16 && per < 4) {
+        } else if (argv[i][0] == 'T' && i + 6 < argc && np && nt < 24 && per < 6) {
             struct trig *t = &tr[nt++];
             t->preset = np - 1; t->finger = per++; t->mode = atoi(argv[i + 1]);
             t->tx = atoi(argv[i + 2]) / 1000.0; t->ty = atoi(argv[i + 3]) / 1000.0;
@@ -186,16 +186,19 @@ int main(int argc, char **argv) {
             int v = top - g->finger, on = 0;
             if (g->preset == preset)
                 for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty)) on = 1;
-            // mode 0 = geser, 1 = rapid fire
+            // mode 0 = geser, 1 = rapid fire, 2 = tap sekali, 3 = tahan
+            if (!on && !g->down) g->done = 0;
             double half = 0.5 / (4 + g->val * 16);
             // jadwal berbasis waktu sebelumnya agar kecepatan rata-rata sesuai label
             double base = t - g->next > half ? t : g->next;
-            if (on && !g->down && t >= g->next) {
-                g->cur = g->py; g->down = 1; g->next = base + half;
+            if (on && !g->down && !g->done && t >= g->next) {
+                g->cur = g->py; g->down = 1; g->next = g->mode == 2 ? t + 0.05 : base + half;
+                g->done = g->mode == 2;
                 next_id = next_id % 30000 + 1;
                 vmove(v, g->px, g->py, 30000 + next_id); wrote = 1;
-            } else if (g->down && (!on || (g->mode == 1 ? t >= g->next
-                       : g->cur - g->py > 0.25 || g->cur > 0.97))) {
+            } else if (g->down && (g->mode == 2 ? t >= g->next : !on
+                       || (g->mode == 1 && t >= g->next)
+                       || (g->mode == 0 && (g->cur - g->py > 0.25 || g->cur > 0.97)))) {
                 emit(EV_ABS, ABS_MT_SLOT, v);
                 emit(EV_ABS, ABS_MT_TRACKING_ID, -1);
                 g->down = 0; wrote = 1;
