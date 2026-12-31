@@ -72,11 +72,13 @@ static void to_land(int x, int y, double *lx, double *ly) {
     *ly = flip ? u : 1 - u;
 }
 
-struct trig { int preset, mode, finger, down, done; double tx, ty, px, py, val, cur, next; };
-static double sw_x[4], sw_y[4], aspect;
-static struct trig tr[24];
+struct trig { int mode, finger, down, done; double tx, ty, r, px, py, val, cur, next; };
+struct button { double x, y, r, val[6]; };
+static double aspect;
+static struct trig tr[6];
+static struct button bt[6];
 
-static int near(double x, double y, double a, double b) { return hypot((x - a) * aspect, y - b) < 0.08; }
+static int near(double x, double y, double a, double b, double r) { return hypot((x - a) * aspect, y - b) < r; }
 // tekanan/ukuran sentuh: tanpa ini tekanan 0 dianggap hover
 static const int contact[] = {ABS_MT_PRESSURE, ABS_MT_TOUCH_MAJOR, ABS_MT_WIDTH_MAJOR};
 static int contact_val[3], next_id;
@@ -101,22 +103,24 @@ static void vmove(int slot, double lx, double ly, int id) {
     emit(EV_ABS, ABS_MT_POSITION_Y, y);
 }
 
-// argumen: flip aspek { P sx sy | T mode tx ty px py nilai }...  (posisi per seribu)
+// argumen: flip aspek { T mode tx ty r px py nilai }... { P x y r nilai-per-aksi... }...
+static double num(const char *a, double d) { return atoi(a) / d; }
 int main(int argc, char **argv) {
     if (argc < 3) die("argumen kurang");
-    flip = atoi(argv[1]); aspect = atoi(argv[2]) / 1000.0;
-    int np = 0, nt = 0, per = 0;
+    flip = atoi(argv[1]); aspect = num(argv[2], 1000);
+    int nb = 0, nt = 0;
     for (int i = 3; i < argc;) {
-        if (argv[i][0] == 'P' && i + 2 < argc && np < 4) {
-            sw_x[np] = atoi(argv[i + 1]) / 1000.0; sw_y[np] = atoi(argv[i + 2]) / 1000.0;
-            np++; per = 0; i += 3;
-        } else if (argv[i][0] == 'T' && i + 6 < argc && np && nt < 24 && per < 6) {
-            struct trig *t = &tr[nt++];
-            t->preset = np - 1; t->finger = per++; t->mode = atoi(argv[i + 1]);
-            t->tx = atoi(argv[i + 2]) / 1000.0; t->ty = atoi(argv[i + 3]) / 1000.0;
-            t->px = atoi(argv[i + 4]) / 1000.0; t->py = atoi(argv[i + 5]) / 1000.0;
-            t->val = atoi(argv[i + 6]) / 100.0;
-            i += 7;
+        if (argv[i][0] == 'T' && i + 7 < argc && nt < 6 && !nb) {
+            struct trig *t = &tr[nt];
+            t->finger = nt++; t->mode = atoi(argv[i + 1]);
+            t->tx = num(argv[i + 2], 1000); t->ty = num(argv[i + 3], 1000); t->r = num(argv[i + 4], 1000);
+            t->px = num(argv[i + 5], 1000); t->py = num(argv[i + 6], 1000); t->val = num(argv[i + 7], 100);
+            i += 8;
+        } else if (argv[i][0] == 'P' && i + 3 + nt < argc && nb < 6) {
+            struct button *b = &bt[nb++];
+            b->x = num(argv[i + 1], 1000); b->y = num(argv[i + 2], 1000); b->r = num(argv[i + 3], 1000);
+            for (int k = 0; k < nt; k++) b->val[k] = num(argv[i + 4 + k], 100);
+            i += 4 + nt;
         } else die("argumen salah");
     }
 
@@ -141,9 +145,9 @@ int main(int argc, char **argv) {
     ioctl(in, EVIOCGABS(ABS_MT_SLOT), &as);
     emit(EV_ABS, ABS_MT_SLOT, as.value);
     emit(EV_SYN, SYN_REPORT, 0);
-    puts("jalan 1"); fflush(stdout);
+    puts("jalan 0"); fflush(stdout);
 
-    int slot = as.value, n = 0, preset = 0;
+    int slot = as.value, n = 0;
     int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0}, held[32];
     double lx[32], ly[32];
     memset(held, 0, sizeof held);
@@ -170,9 +174,10 @@ int main(int argc, char **argv) {
             for (int i = 0; i < 32; i++) if (fresh[i]) {
                 fresh[i] = 0; held[i] = 1;
                 to_land(sx[i], sy[i], &lx[i], &ly[i]); // posisi awal sentuhan
-                for (int p = 0; p < np; p++)
-                    if (p != preset && near(lx[i], ly[i], sw_x[p], sw_y[p])) {
-                        preset = p; printf("jalan %d\n", p + 1); fflush(stdout);
+                for (int p = 0; p < nb; p++)
+                    if (near(lx[i], ly[i], bt[p].x, bt[p].y, bt[p].r)) {
+                        for (int k = 0; k < nt; k++) tr[k].val = bt[p].val[k];
+                        printf("jalan %d\n", p + 1); fflush(stdout);
                     }
             }
         }
@@ -184,8 +189,7 @@ int main(int argc, char **argv) {
         for (int k = 0; k < nt; k++) {
             struct trig *g = &tr[k];
             int v = top - g->finger, on = 0;
-            if (g->preset == preset)
-                for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty)) on = 1;
+            for (int i = 0; i < 32; i++) if (held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
             // mode 0 = geser, 1 = rapid fire, 2 = tap sekali, 3 = tahan
             if (!on && !g->down) g->done = 0;
             double half = 0.5 / (4 + g->val * 16);

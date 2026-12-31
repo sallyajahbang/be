@@ -3,6 +3,8 @@ package com.sally.macro
 import android.app.*
 import android.content.pm.PackageManager
 import android.content.*
+import android.text.*
+import com.google.android.material.checkbox.MaterialCheckBox
 import android.content.res.ColorStateList
 import android.view.ContextThemeWrapper
 import com.google.android.material.R as M
@@ -68,7 +70,9 @@ class OverlayService : Service() {
             if (!active) return
             val st = try { macro?.status() } catch (_: RemoteException) { null } ?: "service mati"
             if (st.startsWith("jalan")) {
-                (panel.getChildAt(0) as? TextView)?.text = st.substringAfter(' ')
+                val n = st.substringAfter(' ').toIntOrNull() ?: 0
+                (panel.getChildAt(0) as? TextView)?.text =
+                    presets.getJSONObject(cur).getJSONArray("p").optJSONObject(n - 1)?.getString("n") ?: ""
             } else if (st != "mulai") { active = false; draw(); toast("Gagal: $st"); return }
             ui.postDelayed(this, 500)
         }
@@ -128,6 +132,7 @@ class OverlayService : Service() {
         presets = JSONArray(prefs.getString("presets", "[]"))
         migrate()
         if (presets.length() == 0) addPreset()
+        cur = prefs.getInt("cur", 0).coerceIn(0, presets.length() - 1)
         bind()
         lastRot = wm.defaultDisplay.rotation
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotation, ui)
@@ -139,49 +144,66 @@ class OverlayService : Service() {
         draw()
     }
 
-    private fun newAction(n: Int) = JSONObject().put("mode", 0).put("val", 30)
+    private fun newId() = java.util.UUID.randomUUID().toString().take(8)
+
+    private fun newAction(n: Int) = JSONObject().put("id", newId()).put("mode", 0).put("val", 30)
         .put("px", 0.65 - n * 0.07).put("py", 0.35)
 
     private fun newTrigger(n: Int) = JSONObject().put("tx", 0.85 - n / 4 * 0.1).put("ty", 0.72 - n % 4 * 0.18)
         .put("a", JSONArray().put(newAction(n)))
 
+    private fun newButton(n: Int) = JSONObject().put("n", "Preset ${n + 1}").put("x", 0.35 + n * 0.08)
+        .put("y", 0.12).put("v", JSONObject())
+
     private fun addPreset() {
-        val (x, y) = freeSpot(-1)
-        presets.put(JSONObject().put("sx", x).put("sy", y).put("t", JSONArray().put(newTrigger(0))))
+        presets.put(JSONObject().put("t", JSONArray().put(newTrigger(0))).put("p", JSONArray()))
         save()
     }
 
-    // format lama: satu pemicu = satu aksi
+    // lengkapi data dari versi lama
     private fun migrate() {
         for (i in 0 until presets.length()) {
-            val t = presets.getJSONObject(i).getJSONArray("t")
+            val m = presets.getJSONObject(i)
+            if (!m.has("p")) m.put("p", JSONArray())
+            val t = m.getJSONArray("t")
             for (j in 0 until t.length()) {
                 val g = t.getJSONObject(j)
                 if (!g.has("a")) g.put("a", JSONArray().put(JSONObject().put("mode", g.getInt("mode"))
                     .put("val", g.getInt("val")).put("px", g.getDouble("px")).put("py", g.getDouble("py"))))
+                val a = g.getJSONArray("a")
+                for (k in 0 until a.length()) a.getJSONObject(k).let { if (!it.has("id")) it.put("id", newId()) }
             }
         }
         save()
     }
 
-    private fun actionCount(p: JSONObject): Int {
-        val t = p.getJSONArray("t")
-        return (0 until t.length()).sumOf { t.getJSONObject(it).getJSONArray("a").length() }
-    }
+    private fun JSONArray.objects() = (0 until length()).map { getJSONObject(it) }
+    private fun actions(m: JSONObject) = m.getJSONArray("t").objects().flatMap { it.getJSONArray("a").objects() }
+    private fun size(o: JSONObject) = o.optInt("d", 14)
 
-    // zona ganti senjata tidak boleh bertumpuk dengan preset lain
-    private fun overlaps(x: Double, y: Double, skip: Int): Boolean {
+    // outline tombol: tidak bisa disentuh, alpha < 0.8 supaya sentuhan tembus di Android 12+
+    private val rings = mutableListOf<View>()
+    private fun drawRings() {
+        rings.forEach { wm.removeView(it) }; rings.clear()
         val s = screen()
-        val aspect = maxOf(s.x, s.y).toDouble() / minOf(s.x, s.y)
-        return (0 until presets.length()).any {
-            val p = presets.getJSONObject(it)
-            it != skip && hypot((x - p.getDouble("sx")) * aspect, y - p.getDouble("sy")) < 0.16
+        if (prefs.getBoolean("hide", false) || editing || popup != null || s.x < s.y) return
+        val m = presets.getJSONObject(cur)
+        fun ring(o: JSONObject, kx: String, ky: String, label: String) {
+            val v = TextView(this).apply {
+                text = label; textSize = 10f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
+                background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(2), Color.WHITE) }
+            }
+            val d = s.y * size(o) / 100
+            val lp = params(d, d)
+            lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            lp.alpha = 0.6f
+            lp.x = (o.getDouble(kx) * s.x).toInt() - d / 2
+            lp.y = (o.getDouble(ky) * s.y).toInt() - d / 2
+            wm.addView(v, lp); rings.add(v)
         }
+        m.getJSONArray("t").objects().forEachIndexed { i, g -> ring(g, "tx", "ty", "${i + 1}") }
+        m.getJSONArray("p").objects().forEach { ring(it, "x", "y", it.getString("n")) }
     }
-
-    private fun freeSpot(skip: Int): Pair<Double, Double> =
-        listOf(0.9, 0.72, 0.54).flatMap { y -> listOf(0.4, 0.5, 0.6, 0.7, 0.3).map { it to y } }
-            .first { !overlaps(it.first, it.second, skip) }
 
     private fun save() = prefs.edit().putString("presets", presets.toString()).apply()
 
@@ -211,14 +233,14 @@ class OverlayService : Service() {
         }
     }
 
-    private fun marker(label: String, color: Int, obj: JSONObject, kx: String, ky: String) {
+    private fun marker(label: String, color: Int, obj: JSONObject, kx: String, ky: String, pct: Int = 12) {
         val v = TextView(this).apply {
             text = label; textSize = 11f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL; setColor(color and 0x55FFFFFF); setStroke(3, color)
             }
         }
-        val s = screen(); val d = (s.y * 0.16f).toInt()
+        val s = screen(); val d = s.y * pct / 100
         val lp = params(d, d)
         lp.x = (obj.getDouble(kx) * s.x).toInt() - d / 2
         lp.y = (obj.getDouble(ky) * s.y).toInt() - d / 2
@@ -230,18 +252,15 @@ class OverlayService : Service() {
     private val names = listOf("Tarik", "Beruntun", "Tap", "Tahan")
 
     private fun showMarkers() {
-        editing = true
-        val p = presets.getJSONObject(cur); val t = p.getJSONArray("t")
-        if (tp < 0) {
-            marker("GANTI\nMAKRO ${cur + 1}", Color.CYAN, p, "sx", "sy")
-            for (i in 0 until t.length()) marker("PEMICU\n${i + 1}", Color.RED, t.getJSONObject(i), "tx", "ty")
-        } else {
-            val g = t.getJSONObject(tp); val a = g.getJSONArray("a")
-            marker("PEMICU\n${tp + 1}", Color.RED, g, "tx", "ty")
-            for (i in 0 until a.length()) a.getJSONObject(i).let {
-                marker("${i + 1}\n${names[it.getInt("mode")]}", Color.GREEN, it, "px", "py")
+        editing = true; drawRings()
+        val m = presets.getJSONObject(cur); val t = m.getJSONArray("t").objects()
+        t.forEachIndexed { i, g ->
+            if (tp < 0 || tp == i) marker("PEMICU\n${i + 1}", Color.RED, g, "tx", "ty", size(g))
+            if (tp == i) g.getJSONArray("a").objects().forEachIndexed { k, a ->
+                marker("${k + 1}\n${names[a.getInt("mode")]}", Color.GREEN, a, "px", "py")
             }
         }
+        if (tp < 0) m.getJSONArray("p").objects().forEach { marker(it.getString("n"), Color.CYAN, it, "x", "y", size(it)) }
     }
 
     private fun discardMarkers() {
@@ -257,12 +276,6 @@ class OverlayService : Service() {
             wm.removeView(m.view)
         }
         markers.clear(); editing = false
-        val p = presets.getJSONObject(cur)
-        if (overlaps(p.getDouble("sx"), p.getDouble("sy"), cur)) {
-            val (x, y) = freeSpot(cur)
-            p.put("sx", x).put("sy", y)
-            toast("Zona makro ${cur + 1} bertumpuk, dipindahkan")
-        }
         save()
     }
 
@@ -296,84 +309,122 @@ class OverlayService : Service() {
         to.addView(r)
     }
 
+    private var pp = -1
+
     private fun refresh() { save(); showPopup() }
+
+    private fun slider(to: LinearLayout, title: String, from: Int, max: Int, v: Int, set: (Int) -> Unit) {
+        val label = note("$title: $v")
+        to.addView(label)
+        to.addView(Slider(ui3).apply {
+            valueFrom = from.toFloat(); valueTo = max.toFloat(); stepSize = 1f
+            value = v.coerceIn(from, max).toFloat(); labelBehavior = LabelFormatter.LABEL_GONE
+            addOnChangeListener { _, x, _ -> label.text = "$title: ${x.toInt()}"; set(x.toInt()); save() }
+        })
+    }
 
     private fun showPopup() {
         closePopup()
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val m = presets.getJSONObject(cur)
+        val t = m.getJSONArray("t"); val p = m.getJSONArray("p")
+        if (tp >= t.length()) tp = -1
+        if (pp >= p.length()) pp = -1
+        val full = actions(m).size >= 6
+        fun place() = btn("Atur posisi", R.drawable.ic_app, BLUE) { closePopup(); showMarkers(); draw() }
+        fun back() = btn("Kembali", R.drawable.ic_back) { tp = -1; pp = -1; showPopup() }
+        fun addAction(a: JSONArray) = btn("Aksi", R.drawable.ic_add, text = true) {
+            if (actions(m).size >= 6) toast("Batas 6 aksi") else { a.put(newAction(a.length())); refresh() }
+        }
         if (help) {
-            box.addView(note("Pemicu: tombol yang kamu sentuh di game.\nAksi: sentuhan otomatis yang berjalan selama pemicu ditekan.\n" +
-                "Zona ganti: sentuh untuk pindah makro.\nDarurat: tekan tombol power."))
-        } else if (cur < 0 || cur >= presets.length()) {
-            cur = 0; tp = -1; showPopup(); return
+            box.addView(note("Satu pemicu bisa punya banyak aksi, semuanya jalan bersamaan.\n" +
+                "Tombol preset hanya mengganti sensitivitas aksi yang dipilih.\nDarurat: tekan tombol power."))
         } else if (listing) {
             row(box, "Daftar makro")
             for (i in 0 until presets.length()) {
                 var sure = false
-                lateinit var del: MaterialButton
-                del = btn("Hapus", R.drawable.ic_delete) {
-                    if (presets.length() == 1) toast("Minimal satu makro")
-                    else if (sure) { presets.remove(i); cur = 0; refresh() }
-                    else { sure = true; del.backgroundTintList = ColorStateList.valueOf(RED); toast("Ketuk lagi untuk menghapus") }
-                }
-                row(box, "Makro ${i + 1}  (${presets.getJSONObject(i).getJSONArray("t").length()} pemicu)",
-                    btn("Edit", R.drawable.ic_edit, BLUE) { cur = i; tp = -1; listing = false; showPopup() }, del)
+                row(box, "Makro ${i + 1}" + if (i == cur) " (dipakai)" else "",
+                    btn("Pakai dan edit", R.drawable.ic_edit, BLUE) {
+                        cur = i; prefs.edit().putInt("cur", i).apply(); listing = false; showPopup()
+                    },
+                    btn("Hapus", R.drawable.ic_delete) {
+                        if (presets.length() == 1) toast("Minimal satu makro")
+                        else if (sure) { presets.remove(i); cur = 0; prefs.edit().putInt("cur", 0).apply(); refresh() }
+                        else { sure = true; toast("Ketuk lagi untuk menghapus") }
+                    })
             }
             if (presets.length() < 4) box.addView(btn("Tambah makro", R.drawable.ic_add, text = true) { addPreset(); showPopup() })
-        } else {
-            val p = presets.getJSONObject(cur); val t = p.getJSONArray("t")
-            val full = actionCount(p) >= 6
-            val place = btn("Atur posisi", R.drawable.ic_app, BLUE) { closePopup(); showMarkers(); draw() }
-            if (tp < 0 || tp >= t.length()) {
-                tp = -1
-                row(box, "Makro ${cur + 1}", btn("Kembali", R.drawable.ic_back) { listing = true; showPopup() }, place)
-                for (i in 0 until t.length()) {
-                    val a = t.getJSONObject(i).getJSONArray("a")
-                    val info = (0 until a.length()).joinToString { names[a.getJSONObject(it).getInt("mode")] }
-                    row(box, "Pemicu ${i + 1}: $info",
-                        btn("Edit", R.drawable.ic_edit, BLUE) { tp = i; showPopup() },
-                        btn("Hapus", R.drawable.ic_delete) { t.remove(i); refresh() })
+        } else if (tp >= 0) {
+            val g = t.getJSONObject(tp); val a = g.getJSONArray("a")
+            row(box, "Pemicu ${tp + 1}", back(), place())
+            slider(box, "Ukuran tombol", 6, 30, size(g)) { g.put("d", it) }
+            a.objects().forEachIndexed { i, x ->
+                val mode = x.getInt("mode")
+                row(box, "Aksi ${i + 1}: ${names[mode]}", btn("Hapus aksi", R.drawable.ic_delete) {
+                    if (a.length() > 1) { a.remove(i); refresh() } else toast("Minimal satu aksi") })
+                val types = LinearLayout(this)
+                val icons = listOf(R.drawable.ic_down, R.drawable.ic_bolt, R.drawable.ic_play, R.drawable.ic_stop)
+                names.forEachIndexed { n, name ->
+                    types.addView(btn(name, icons[n], if (n == mode) BLUE else GREY) { x.put("mode", n); refresh() },
+                        LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
                 }
-                if (!full) box.addView(btn("Tambah pemicu", R.drawable.ic_add, text = true) { t.put(newTrigger(t.length())); refresh() })
-            } else {
-                val a = t.getJSONObject(tp).getJSONArray("a")
-                row(box, "Pemicu ${tp + 1}", btn("Kembali", R.drawable.ic_back) { tp = -1; showPopup() }, place)
-                for (i in 0 until a.length()) {
-                    val g = a.getJSONObject(i); val mode = g.getInt("mode")
-                    row(box, "Aksi ${i + 1}", btn("Hapus aksi", R.drawable.ic_delete) {
-                        if (a.length() > 1) { a.remove(i); refresh() } else toast("Minimal satu aksi") })
-                    val types = LinearLayout(this)
-                    names.forEachIndexed { m, n ->
-                        types.addView(btn(n, listOf(R.drawable.ic_down, R.drawable.ic_bolt, R.drawable.ic_play, R.drawable.ic_stop)[m],
-                            if (m == mode) BLUE else GREY) { g.put("mode", m); toast(n); refresh() },
-                            LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
-                    }
-                    box.addView(types)
-                    val label = note("")
-                    fun show(v: Int) {
-                        label.text = when (mode) {
-                            0 -> "Tarik turun, sensitivitas $v"
-                            1 -> "Tembak beruntun, ${4 + v * 16 / 100}/detik"
-                            2 -> "Tap sekali setiap pemicu ditekan"
-                            else -> "Tahan selama pemicu ditekan"
-                        }
-                    }
-                    show(g.getInt("val")); box.addView(label)
-                    if (mode < 2) box.addView(Slider(ui3).apply {
-                        valueFrom = 0f; valueTo = 100f; stepSize = 1f; value = g.getInt("val").toFloat()
-                        labelBehavior = LabelFormatter.LABEL_GONE
-                        addOnChangeListener { _, v, _ -> g.put("val", v.toInt()); show(v.toInt()); save() }
-                    })
-                }
-                if (!full) box.addView(btn("Tambah aksi", R.drawable.ic_add, text = true) { a.put(newAction(a.length())); refresh() })
+                box.addView(types)
+                if (mode < 2) slider(box, "Sensitivitas dasar", 0, 100, x.getInt("val")) { x.put("val", it) }
             }
-            if (full) box.addView(note("Batas 6 aksi per makro tercapai"))
+            box.addView(addAction(a))
+        } else if (pp >= 0) {
+            val b = p.getJSONObject(pp); val set = b.getJSONObject("v")
+            row(box, "Tombol preset", back(), place())
+            box.addView(EditText(ui3).apply {
+                setText(b.getString("n")); setTextColor(FG); setSingleLine()
+                filters = arrayOf(InputFilter.LengthFilter(12))
+                addTextChangedListener(object : TextWatcher {
+                    override fun afterTextChanged(e: Editable) { b.put("n", e.toString()); save() }
+                    override fun beforeTextChanged(c: CharSequence?, a: Int, n: Int, x: Int) {}
+                    override fun onTextChanged(c: CharSequence?, a: Int, n: Int, x: Int) {}
+                })
+            })
+            slider(box, "Ukuran tombol", 6, 30, size(b)) { b.put("d", it) }
+            box.addView(note("Centang aksi yang sensitivitasnya diganti"))
+            t.objects().forEachIndexed { i, g ->
+                g.getJSONArray("a").objects().forEachIndexed { k, x ->
+                    val id = x.getString("id")
+                    if (x.getInt("mode") < 2) {
+                        box.addView(MaterialCheckBox(ui3).apply {
+                            text = "Pemicu ${i + 1}, aksi ${k + 1}: ${names[x.getInt("mode")]}"
+                            setTextColor(FG); isChecked = set.has(id)
+                            setOnCheckedChangeListener { _, on ->
+                                if (on) set.put(id, x.getInt("val")) else set.remove(id)
+                                refresh()
+                            }
+                        })
+                        if (set.has(id)) slider(box, "Sensitivitas preset", 0, 100, set.getInt(id)) { set.put(id, it) }
+                    }
+                }
+            }
+        } else {
+            row(box, "Makro ${cur + 1}", btn("Daftar makro", R.drawable.ic_back) { listing = true; showPopup() }, place())
+            t.objects().forEachIndexed { i, g ->
+                val a = g.getJSONArray("a")
+                row(box, "Pemicu ${i + 1} (${a.length()} aksi)\n" + a.objects().joinToString { names[it.getInt("mode")] },
+                    addAction(a),
+                    btn("Edit", R.drawable.ic_edit, BLUE) { tp = i; showPopup() },
+                    btn("Hapus", R.drawable.ic_delete) { t.remove(i); refresh() })
+            }
+            if (!full) box.addView(btn("Tambah pemicu", R.drawable.ic_add, text = true) { t.put(newTrigger(t.length())); refresh() })
+            row(box, "Tombol preset")
+            p.objects().forEachIndexed { i, b ->
+                row(box, b.getString("n"), btn("Edit", R.drawable.ic_edit, BLUE) { pp = i; showPopup() },
+                    btn("Hapus", R.drawable.ic_delete) { p.remove(i); refresh() })
+            }
+            if (p.length() < 6) box.addView(btn("Tambah preset", R.drawable.ic_add, text = true) { p.put(newButton(p.length())); refresh() })
         }
 
+        fun nav() { tp = -1; pp = -1; showPopup() }
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
-        side.addView(btn("Makro", R.drawable.ic_menu, if (help) GREY else BLUE) { help = false; listing = true; tp = -1; showPopup() })
-        side.addView(btn("Bantuan", R.drawable.ic_help, if (help) BLUE else GREY) { help = true; showPopup() })
-        side.addView(btn("Tutup", R.drawable.ic_close) { closePopup() })
+        side.addView(btn("Makro", R.drawable.ic_menu, if (help) GREY else BLUE) { help = false; listing = true; nav() })
+        side.addView(btn("Bantuan", R.drawable.ic_help, if (help) BLUE else GREY) { help = true; nav() })
+        side.addView(btn("Tutup", R.drawable.ic_close) { closePopup(); draw() })
 
         val root = LinearLayout(this).apply {
             setPadding(dp(10), dp(10), dp(10), dp(10))
@@ -385,8 +436,12 @@ class OverlayService : Service() {
         val s = screen()
         val lp = params((s.x * 0.7f).toInt(), (s.y * 0.9f).toInt())
         lp.x = (s.x * 0.15f).toInt(); lp.y = (s.y * 0.05f).toInt()
+        // halaman nama preset butuh fokus supaya keyboard muncul
+        if (pp >= 0) lp.flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         popup = root
         wm.addView(root, lp)
+        drawRings()
     }
 
     private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
@@ -402,17 +457,15 @@ class OverlayService : Service() {
             val a = mutableListOf(applicationInfo.nativeLibraryDir + "/libmerger.so",
                 if (rot == Surface.ROTATION_270) "1" else "0", "${s.x * 1000 / s.y}")
             fun pm(o: JSONObject, k: String) = (o.getDouble(k) * 1000).toInt().toString()
-            for (i in 0 until presets.length()) {
-                val p = presets.getJSONObject(i); val t = p.getJSONArray("t")
-                a += listOf("P", pm(p, "sx"), pm(p, "sy"))
-                for (j in 0 until t.length()) {
-                    val g = t.getJSONObject(j); val acts = g.getJSONArray("a")
-                    for (k in 0 until acts.length()) {
-                        val x = acts.getJSONObject(k)
-                        a += listOf("T", "${x.getInt("mode")}", pm(g, "tx"), pm(g, "ty"),
-                            pm(x, "px"), pm(x, "py"), "${x.getInt("val")}")
-                    }
-                }
+            fun radius(o: JSONObject) = "${size(o) * 5}"
+            val macroNow = presets.getJSONObject(cur)
+            for (g in macroNow.getJSONArray("t").objects()) for (x in g.getJSONArray("a").objects())
+                a += listOf("T", "${x.getInt("mode")}", pm(g, "tx"), pm(g, "ty"), radius(g),
+                    pm(x, "px"), pm(x, "py"), "${x.getInt("val")}")
+            for (b in macroNow.getJSONArray("p").objects()) {
+                a += listOf("P", pm(b, "x"), pm(b, "y"), radius(b))
+                val set = b.getJSONObject("v")
+                actions(macroNow).forEach { a += "${set.optInt(it.getString("id"), it.getInt("val"))}" }
             }
             m.start(a.toTypedArray())
             active = true
@@ -429,12 +482,18 @@ class OverlayService : Service() {
             if (active) RED else GREY) {}
         item(head)
         drag(head, panelLp, panel, { true }) { open = !open; draw() }
+        drawRings()
         if (editing) {
             item(btn("Simpan", R.drawable.ic_check, BLUE) { savePositions(); draw(); showPopup() })
             item(btn("Batal", R.drawable.ic_close) { discardMarkers(); draw(); showPopup() })
         } else if (open) {
             item(btn(if (active) "Matikan" else "Aktifkan", if (active) R.drawable.ic_stop else R.drawable.ic_play,
                 if (active) RED else BLUE) { closePopup(); setActive(!active); draw() })
+            val hidden = prefs.getBoolean("hide", false)
+            item(btn(if (hidden) "Tampilkan tombol" else "Sembunyikan tombol",
+                if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye) {
+                prefs.edit().putBoolean("hide", !hidden).apply(); draw()
+            })
             item(btn("Edit makro", R.drawable.ic_tune) {
                 if (screen().x < screen().y) toast("Putar HP ke landscape dulu")
                 else { if (active) setActive(false); draw(); showPopup() }
@@ -450,6 +509,7 @@ class OverlayService : Service() {
         try { macro?.stop(); Shizuku.unbindUserService(args, conn, true) } catch (_: Exception) {}
         closePopup()
         markers.forEach { wm.removeView(it.view) }
+        rings.forEach { wm.removeView(it) }
         wm.removeView(panel)
         super.onDestroy()
     }
