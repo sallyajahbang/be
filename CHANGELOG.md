@@ -1,3 +1,15 @@
+# SallyOS 0.9
+
+- Mode daya: `power max|balanced|saver` (frekuensi CPU dan GPU, suhu).
+- CPU tidur (HLT) saat tidak ada yang digambar.
+- Salin layar memakai SSE2.
+- Eksperimental: `gpu on` memakai blitter Ivy Bridge untuk salin layar (2D).
+
+## Batasan
+- Belum ada akselerasi 3D atau decode video.
+- Hanya satu core CPU yang dipakai.
+- Kontrol daya dan blitter belum diuji di hardware asli.
+
 # SallyOS 0.8
 
 - Blur dan shadow dihapus; window, taskbar, dan menu sekarang solid.

@@ -5,8 +5,8 @@ use crate::{reboot, Key};
 
 const MAX: usize = 200;
 const HIST: usize = 16;
-const CMDS: [&[u8]; 13] = [b"cat", b"cd", b"clear", b"cp", b"echo", b"help", b"ls", b"mkdir", b"mv", b"pwd", b"reboot", b"rm", b"touch"];
-const HELP: &[u8] = b"ls [dir]\tlist contents\ncd [dir]\tchange folder\npwd\tcurrent folder\nmkdir [-p] dir...\tmake folders\ntouch file...\tmake files\ncat file...\tread files\necho text > file\twrite (>> append)\ncp [-r] src dst\tcopy\nmv src dst\tmove / rename\nrm [-r] name...\tremove\nclear, reboot\nTab completes, Right accepts, Up/Down history\n";
+const CMDS: [&[u8]; 15] = [b"cat", b"cd", b"clear", b"cp", b"echo", b"gpu", b"power", b"help", b"ls", b"mkdir", b"mv", b"pwd", b"reboot", b"rm", b"touch"];
+const HELP: &[u8] = b"ls [dir]\tlist contents\ncd [dir]\tchange folder\npwd\tcurrent folder\nmkdir [-p] dir...\tmake folders\ntouch file...\tmake files\ncat file...\tread files\necho text > file\twrite (>> append)\ncp [-r] src dst\tcopy\nmv src dst\tmove / rename\nrm [-r] name...\tremove\nclear, reboot\npower [max|balanced|saver]\ngpu [on|off]\t2D blitter\nTab completes, Right accepts, Up/Down history\n";
 
 #[derive(Clone, Copy)]
 struct Line { b: [u8; MAX], n: usize }
@@ -52,6 +52,45 @@ fn unquote(t: &[u8]) -> &[u8] {
             if t.last() == Some(&q) { &t[..t.len() - 1] } else { t }
         }
         _ => t,
+    }
+}
+
+fn number(t: &mut Term, label: &[u8], mut v: u32, unit: &[u8]) {
+    let mut d = [b'0'; 10];
+    let mut i = 10;
+    loop { i -= 1; d[i] = b'0' + (v % 10) as u8; v /= 10; if v == 0 { break } }
+    t.print(label, DIM);
+    if &d[i..] == b"0" { t.print(b"n/a\n", TEXT) } else { t.print(&d[i..], TEXT); t.print(unit, TEXT) }
+}
+
+fn argument(line: &[u8]) -> &[u8] {
+    match token(line, 0).and_then(|(_, b)| token(line, b)) { Some((a, b)) => &line[a..b], None => b"" }
+}
+
+fn power_command(line: &[u8], t: &mut Term) {
+    use crate::power;
+    match argument(line) {
+        b"max" => power::set(power::MAX),
+        b"balanced" => power::set(power::BALANCED),
+        b"saver" => { crate::blt::off(); power::set(power::SAVER) }
+        b"" => {}
+        _ => return t.print(b"use: power max|balanced|saver\n", RED),
+    }
+    t.print(match power::mode() { power::MAX => b"mode: max\n", power::BALANCED => b"mode: balanced\n", _ => b"mode: saver\n" }, GREEN);
+    if !power::supported() { t.print(b"CPU control unavailable on this machine\n", YELLOW) }
+    let (mhz, temp) = power::sensors();
+    number(t, b"CPU  ", mhz, b" MHz\n");
+    number(t, b"Temp ", temp, b" C\n");
+    number(t, b"GPU  ", crate::blt::mhz(), b" MHz\n");
+}
+
+fn gpu_command(line: &[u8], t: &mut Term) {
+    use crate::blt;
+    if !blt::present() { return t.print(b"blitter needs Intel Ivy Bridge graphics\n", YELLOW) }
+    match argument(line) {
+        b"on" => { blt::request(); t.print(b"starting; type gpu to check\n", TEXT) }
+        b"off" => { blt::off(); t.print(b"blitter off\n", TEXT) }
+        _ => t.print(if blt::active() { b"blitter on\n" } else if blt::failed() { b"blitter failed, using CPU\n" } else { b"blitter off\n" }, TEXT),
     }
 }
 
@@ -266,6 +305,8 @@ impl Shell {
         }
         match cmd {
             b"help" => t.print(HELP, TEXT),
+            b"power" => power_command(&self.line.b[..self.line.n], t),
+            b"gpu" => gpu_command(&self.line.b[..self.line.n], t),
             b"clear" => t.clear(),
             b"reboot" => reboot(),
             b"pwd" => {

@@ -23,7 +23,9 @@ pub const ORANGE: u8 = 8;
 pub const PALETTE: [u32; 9] = [0xeef6ff, 0x7f95b2, 0x9fe6c4, 0xff8f96, 0xf7da87, 0x8fdcff, 0xf7da87, 0x6fe6e0, 0xffc794];
 
 static mut BACK: [u32; MAXW * MAXH] = [0; MAXW * MAXH];
-static mut FRONT: [u32; MAXW * MAXH] = [0; MAXW * MAXH];
+#[repr(C, align(4096))]
+struct Image([u32; MAXW * MAXH]);
+static mut FRONT: Image = Image([0; MAXW * MAXH]);
 // Off-screen copies for the boot animation.
 const SW: usize = 72;
 const SH: usize = 22;
@@ -73,7 +75,7 @@ fn paint_wallpaper(out: &mut [u32], w: usize, h: usize) {
                 // A one pixel ramp smooths the crest.
                 let edge = (d * wh as f32 + 0.5).clamp(0.0, 1.0);
                 if edge > 0.0 && d < 0.22 {
-                    let f = 1.0 - d.max(0.0) / 0.22;
+                    let f = 1.0 - (if d > 0.0 { d } else { 0.0 }) / 0.22;
                     mix(&mut c, color, f * f * 0.24 * edge);
                 }
             }
@@ -127,7 +129,7 @@ impl Canvas {
             core::ptr::write_bytes(fb, 0, pitch * height);
             let (w, h) = (width.min(MAXW), height.min(MAXH));
             Canvas { fb, pitch, bytes: bpp / 8, w, h,
-                back: &mut *addr_of_mut!(BACK), front: &mut *addr_of_mut!(FRONT), pointer: (0, 0), kind: 0, flip: None, prev: [(0, 0); MAXH], painted: false, bounds: (0, 0, w, h) }
+                back: &mut *addr_of_mut!(BACK), front: &mut (*addr_of_mut!(FRONT)).0, pointer: (0, 0), kind: 0, flip: None, prev: [(0, 0); MAXH], painted: false, bounds: (0, 0, w, h) }
         }
     }
 
@@ -327,6 +329,7 @@ impl Canvas {
     /// Shows the back buffer with the pointer on top.
     pub fn present(&mut self) {
         while !self.ready() { core::hint::spin_loop() }
+        self.start_blitter();
         // Draw the pointer into the back buffer, and take it out again afterwards.
         let (x0, y0) = (self.pointer.0.saturating_sub(10), self.pointer.1.saturating_sub(10));
         let (x1, y1) = ((self.pointer.0 + 14).min(self.w), (self.pointer.1 + 18).min(self.h));
@@ -355,32 +358,69 @@ impl Canvas {
         }
         if !any { return }
         let target = match &self.flip { Some(f) => f.buf[1 - f.shown], None => self.fb };
+        // Bring the system memory image up to date; the GPU copies from it.
         for y in 0..self.h {
-            let (mut lo, mut hi) = changed[y];
-            // The hidden buffer is two frames old, so it also needs the last changes.
-            if self.flip.is_some() {
-                let (a, b) = self.prev[y];
-                if a < b { (lo, hi) = if lo < hi { (lo.min(a), hi.max(b)) } else { (a, b) } }
-            }
-            for x in lo as usize..hi as usize {
-                let c = self.back[y * self.w + x];
-                unsafe {
-                    let p = target.add(y * self.pitch + x * self.bytes);
-                    if self.bytes == 4 {
-                        write_volatile(p as *mut u32, c);
-                    } else {
-                        for k in 0..3 { write_volatile(p.add(k), (c >> (8 * k)) as u8) }
-                    }
-                }
-            }
             let (lo, hi) = (changed[y].0 as usize, changed[y].1 as usize);
             let r = y * self.w + lo..y * self.w + hi;
             self.front[r.clone()].copy_from_slice(&self.back[r]);
+        }
+        // The hidden buffer is two frames old, so it also needs the last changes.
+        let mut span = changed;
+        if self.flip.is_some() {
+            for y in 0..self.h {
+                let ((lo, hi), (a, b)) = (span[y], self.prev[y]);
+                if a < b { span[y] = if lo < hi { (lo.min(a), hi.max(b)) } else { (a, b) } }
+            }
+        }
+        if !self.blit(&span, target) {
+            for y in 0..self.h {
+                let (lo, hi) = (span[y].0 as usize, span[y].1 as usize);
+                if lo < hi { unsafe { self.write(target, y, lo, hi) } }
+            }
         }
         self.prev = changed;
         // Push write-combined pixels out before the flip.
         unsafe { core::arch::x86::_mm_sfence() }
         if let Some(f) = self.flip.as_mut() { f.show(1 - f.shown) }
+    }
+
+    /// Copies the changed area with the GPU. False if the CPU has to do it.
+    fn blit(&mut self, span: &[(u16, u16); MAXH], target: *mut u8) -> bool {
+        if !crate::blt::active() || self.bytes != 4 { return false }
+        let (mut x0, mut x1, mut y0, mut y1) = (self.w, 0, self.h, 0);
+        for y in 0..self.h {
+            let (lo, hi) = (span[y].0 as usize, span[y].1 as usize);
+            if lo < hi { (x0, x1, y0, y1) = (x0.min(lo), x1.max(hi), y0.min(y), y1.max(y + 1)) }
+        }
+        // The GPU address of the buffer being written.
+        let dst = match &self.flip { Some(f) => f.surf[1 - f.shown], None => crate::blt::screen() };
+        let _ = target;
+        crate::blt::copy(dst, self.pitch as u32, crate::blt::SOURCE, self.w as u32 * 4, x0 as u32, y0 as u32, x1 as u32, y1 as u32)
+    }
+
+    /// CPU copy of one row span, with SSE2 streaming stores for whole 16 byte blocks.
+    unsafe fn write(&self, target: *mut u8, y: usize, lo: usize, hi: usize) {
+        use core::arch::x86::{_mm_loadu_si128, _mm_stream_si128};
+        unsafe {
+            let src = self.back.as_ptr().add(y * self.w);
+            let row = target.add(y * self.pitch);
+            let mut x = lo;
+            if self.bytes == 4 {
+                let dst = row as *mut u32;
+                while x < hi && dst.add(x) as usize & 15 != 0 { write_volatile(dst.add(x), *src.add(x)); x += 1 }
+                while x + 4 <= hi { _mm_stream_si128(dst.add(x).cast(), _mm_loadu_si128(src.add(x).cast())); x += 4 }
+                while x < hi { write_volatile(dst.add(x), *src.add(x)); x += 1 }
+            } else {
+                for x in lo..hi {
+                    for k in 0..3 { write_volatile(row.add(x * 3 + k), (*src.add(x) >> (8 * k)) as u8) }
+                }
+            }
+        }
+    }
+
+    /// Applies a `gpu on` request; needs the image to be page aligned.
+    pub fn start_blitter(&mut self) {
+        if crate::blt::take_request() { crate::blt::on(self.front.as_ptr() as u32, (MAXW * MAXH * 4) as u32); self.front.fill(0xff00_0000) }
     }
 
     fn draw_pointer(&mut self) {

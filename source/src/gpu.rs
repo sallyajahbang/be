@@ -123,6 +123,7 @@ pub unsafe fn native(old: Mode, spare: bool) -> Mode {
         let h = (rd(timing + 0x0c) & 0xfff) + 1;
         if !(1024..=1600).contains(&w) || !(600..=900).contains(&h) { return fail(old, "firmware (odd panel size)") }
 
+        crate::blt::attach(mmio, id >> 16);
         let surf = rd(plane + 0x1c) & !0xfff;
         if aperture + surf != old.fb { return fail(old, "firmware (unexpected framebuffer)") }
         let ctrl = rd(plane);
@@ -153,6 +154,7 @@ pub unsafe fn native(old: Mode, spare: bool) -> Mode {
             delay_ms(40);
             (pitch, "Intel native mode")
         };
+        crate::blt::set_screen(surf);
         let (flip, vsync) = match flipping(mmio, aperture, plane, surf, pitch * h, spare) {
             Ok(f) => (Some(f), "on (page flip)"),
             Err(why) => (None, why),

@@ -18,6 +18,9 @@ mod sys;
 mod tasks;
 mod theme;
 mod ui;
+mod blt;
+mod idle;
+mod power;
 
 // Multiboot2 header + entry point. GRUB enters in 32-bit mode (BIOS or EFI).
 global_asm!(
@@ -245,6 +248,11 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     d.stats.hw.kernel_kb = (core::ptr::addr_of!(_end) as u32 - 0x100000) / 1024;
     d.display = display;
     d.vsync = vsync;
+    // The safe video entry also skips the sleep timer and power control.
+    if !safe_video {
+        unsafe { idle::init() };
+        power::set(power::MAX);
+    }
     splash(&mut c);
     ps2::init_mouse();
     d.now = ps2::millis();
@@ -281,8 +289,8 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 dirty = true;
             }
         }
-        polls = polls.wrapping_add(1);
-        if polls % 2000 == 0 {
+        if d.now.wrapping_sub(polls) >= 200 {
+            polls = d.now;
             let now = ps2::time();
             if now != d.stats.time {
                 let total = tsc() - start;
@@ -315,7 +323,8 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
             moved = false;
             busy += tsc() - t0;
         }
-        core::hint::spin_loop();
+        // Halt unless a frame is waiting to be drawn.
+        if !(dirty || moved) || !c.ready() { idle::wait() }
     }
 }
 

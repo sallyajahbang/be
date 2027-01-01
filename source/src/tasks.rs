@@ -129,7 +129,7 @@ pub fn draw(d: &Desktop, c: &mut Canvas, r: Rect) {
     }
     if fits(gpu, 132, 24) { graph(c, (gpu.0 + 12, gpu.1 + 132, gpu.2 - 24, gpu.3 - 142), &s.frame_log) }
 
-    title(c, sys, icons::INFO, b"System", b"SallyOS 0.8");
+    title(c, sys, icons::INFO, b"System", b"SallyOS 0.9");
     let fs = &*d.shell.fs;
     let nodes = fs.n.iter().filter(|n| n.used).count() as u32;
     let bytes: u32 = fs.n.iter().filter(|n| n.used && !n.dir).map(|n| n.len as u32).sum();
