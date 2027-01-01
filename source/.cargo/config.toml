@@ -1,8 +1,0 @@
-[target.i686-unknown-linux-gnu]
-rustflags = [
-  "-Crelocation-model=static",
-  "-Clink-arg=-nostdlib",
-  "-Clink-arg=-static",
-  "-Clink-arg=-Tlinker.ld",
-  "-Clink-arg=-Wl,--build-id=none",
-]
