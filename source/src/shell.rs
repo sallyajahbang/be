@@ -1,11 +1,12 @@
 use crate::fs::{Fs, NAME, R, ROOT};
 use crate::gfx::*;
+use crate::term::Term;
 use crate::{reboot, Key};
 
 const MAX: usize = 200;
 const HIST: usize = 16;
 const CMDS: [&[u8]; 13] = [b"cat", b"cd", b"clear", b"cp", b"echo", b"help", b"ls", b"mkdir", b"mv", b"pwd", b"reboot", b"rm", b"touch"];
-const HELP: &[u8] = b"ls [dir]\tlihat isi\ncd [dir]\tpindah folder\npwd\tfolder sekarang\nmkdir [-p] dir...\tbuat folder\ntouch file...\tbuat file\ncat file...\tbaca file\necho teks > file\ttulis (>> tambah)\ncp [-r] asal tujuan\tsalin\nmv asal tujuan\tpindah / ganti nama\nrm [-r] nama...\thapus\nclear, reboot\nTab lengkapi, panah kanan terima saran, panah atas/bawah riwayat\n";
+const HELP: &[u8] = b"ls [dir]\tlist contents\ncd [dir]\tchange folder\npwd\tcurrent folder\nmkdir [-p] dir...\tmake folders\ntouch file...\tmake files\ncat file...\tread files\necho text > file\twrite (>> append)\ncp [-r] src dst\tcopy\nmv src dst\tmove / rename\nrm [-r] name...\tremove\nclear, reboot\nTab completes, Right accepts, Up/Down history\n";
 
 #[derive(Clone, Copy)]
 struct Line { b: [u8; MAX], n: usize }
@@ -26,7 +27,7 @@ impl Line {
     }
 }
 
-/// Token berikutnya: (awal, akhir). Tanda kutip menyatukan spasi; `>` berdiri sendiri.
+/// Next token as (start, end). Quotes join spaces; `>` stands alone.
 fn token(s: &[u8], mut i: usize) -> Option<(usize, usize)> {
     while i < s.len() && s[i] == b' ' { i += 1 }
     if i == s.len() { return None }
@@ -56,7 +57,7 @@ fn unquote(t: &[u8]) -> &[u8] {
 
 pub struct Shell {
     pub fs: &'static mut Fs,
-    cwd: usize,
+    pub cwd: usize,
     line: Line,
     cur: usize,
     hist: [Line; HIST],
@@ -70,7 +71,7 @@ impl Shell {
         fs.init();
         let home = fs.create(ROOT, b"home", true).unwrap_or(ROOT);
         if let Ok(f) = fs.create(home, b"readme.txt", false) {
-            let _ = fs.write(f, b"Selamat datang di SallyOS. Ketik help.", false);
+            let _ = fs.write(f, b"Welcome to SallyOS. Type help.", false);
         }
         Shell { fs, cwd: home, line: Line::NEW, cur: 0, hist: [Line::NEW; HIST], count: 0, browse: 0, mark: (0, 0) }
     }
@@ -80,7 +81,7 @@ impl Shell {
         let n = self.fs.path(self.cwd, &mut p);
         t.print(&p[..n], BLUE);
         t.put(b' ', TEXT);
-        t.put(127, GREEN); // glyph panah
+        t.put(127, GREEN); // arrow glyph
         t.put(b' ', TEXT);
         self.mark = t.mark();
         self.line.n = 0;
@@ -159,6 +160,7 @@ impl Shell {
             Key::Tab => self.complete(t),
             Key::ClearScreen => { t.clear(); let l = self.line; let c = self.cur; self.prompt(t); self.line = l; self.cur = c; }
             Key::Cancel => { self.draw(t, false); t.print(b"^C\n", DIM); return self.prompt(t) }
+            Key::F(_) | Key::Switch | Key::CloseWindow => {}
             Key::Enter => {
                 self.draw(t, false);
                 t.newline();
@@ -184,7 +186,7 @@ impl Shell {
         let (dir, prefix) = (&word[..slash], &word[slash..]);
         let base = if dir.is_empty() { Some(self.cwd) } else { self.fs.resolve(self.cwd, dir) };
 
-        // (nama, panjang, folder?) disalin supaya tidak meminjam fs saat menggambar ulang.
+        // (name, length, is folder) copied so fs is not borrowed while redrawing.
         let mut found = [([0u8; NAME], 0usize, false); 128];
         let mut n = 0;
         let mut add_found = |name: &[u8], d: bool| {
@@ -239,7 +241,7 @@ impl Shell {
             i = b;
             let tok = &line[a..b];
             if tok == b">" || tok == b">>" {
-                let Some((x, y)) = token(line, i) else { return t.print(b"nama file setelah > belum ada\n", RED) };
+                let Some((x, y)) = token(line, i) else { return t.print(b"missing file name after >\n", RED) };
                 redirect = Some((unquote(&line[x..y]), tok == b">>"));
                 i = y;
             } else if cmd.is_empty() {
@@ -249,18 +251,18 @@ impl Shell {
                 n += 1;
             }
         }
-        if redirect.is_some() && cmd != b"echo" { return t.print(b"> hanya untuk echo\n", RED) }
+        if redirect.is_some() && cmd != b"echo" { return t.print(b"> only works with echo\n", RED) }
         let mut flag = false;
         if matches!(cmd, b"rm" | b"cp" | b"mkdir") && n > 0 && args[0].starts_with(b"-") {
             let ok: &[&[u8]] = if cmd == b"mkdir" { &[b"-p"] } else { &[b"-r", b"-rf"] };
-            if !ok.contains(&args[0]) { return t.print(b"opsi tidak dikenal\n", RED) }
+            if !ok.contains(&args[0]) { return t.print(b"unknown option\n", RED) }
             flag = true;
             args.copy_within(1..n, 0);
             n -= 1;
         }
         let args = &args[..n];
         if args.is_empty() && matches!(cmd, b"mkdir" | b"touch" | b"cat" | b"rm" | b"cp" | b"mv") {
-            return t.print(b"kurang argumen, lihat help\n", RED);
+            return t.print(b"missing argument, see help\n", RED);
         }
         match cmd {
             b"help" => t.print(HELP, TEXT),
@@ -276,13 +278,13 @@ impl Shell {
                 let path: &[u8] = args.first().copied().unwrap_or(b"/home");
                 match self.fs.resolve(self.cwd, path) {
                     Some(d) if self.fs.n[d].dir => self.cwd = d,
-                    _ => self.report(t, path, Err("folder tidak ditemukan")),
+                    _ => self.report(t, path, Err("folder not found")),
                 }
             }
             b"ls" => {
                 let path: &[u8] = args.first().copied().unwrap_or(b".");
                 match self.fs.resolve(self.cwd, path) {
-                    None => self.report(t, path, Err("tidak ditemukan")),
+                    None => self.report(t, path, Err("not found")),
                     Some(d) if !self.fs.n[d].dir => { t.print(path, TEXT); t.newline() }
                     Some(d) => {
                         for i in self.fs.children(d) {
@@ -323,38 +325,38 @@ impl Shell {
                 for &a in args {
                     match self.fs.resolve(self.cwd, a) {
                         Some(f) if !self.fs.n[f].dir => t.print(&self.fs.n[f].data[..self.fs.n[f].len], TEXT),
-                        _ => self.report(t, a, Err("bukan file")),
+                        _ => self.report(t, a, Err("not a file")),
                     }
                 }
             }
             b"rm" => {
                 for &a in args {
                     let r = match self.fs.resolve(self.cwd, a) {
-                        None => Err("tidak ditemukan"),
-                        Some(i) if self.fs.inside(self.cwd, i) => Err("sedang dipakai"),
-                        Some(i) if self.fs.n[i].dir && !flag => Err("folder, pakai rm -r"),
+                        None => Err("not found"),
+                        Some(i) if self.fs.inside(self.cwd, i) => Err("in use"),
+                        Some(i) if self.fs.n[i].dir && !flag => Err("folder, use rm -r"),
                         Some(i) => { self.fs.remove(i); Ok(()) }
                     };
                     self.report(t, a, r);
                 }
             }
             b"cp" | b"mv" => {
-                if n < 2 { return t.print(b"butuh asal dan tujuan\n", RED) }
+                if n < 2 { return t.print(b"need source and destination\n", RED) }
                 let dst = args[n - 1];
                 if n > 2 && !self.fs.resolve(self.cwd, dst).is_some_and(|d| self.fs.n[d].dir) {
-                    return t.print(b"tujuan harus folder\n", RED);
+                    return t.print(b"destination must be a folder\n", RED);
                 }
                 for &a in &args[..n - 1] {
                     let copy = cmd == b"cp";
                     let r = match self.fs.resolve(self.cwd, a) {
-                        None => Err("tidak ditemukan"),
-                        Some(i) if copy && self.fs.n[i].dir && !flag => Err("folder, pakai cp -r"),
+                        None => Err("not found"),
+                        Some(i) if copy && self.fs.n[i].dir && !flag => Err("folder, use cp -r"),
                         Some(i) => self.fs.transfer(self.cwd, i, dst, copy),
                     };
                     self.report(t, a, r);
                 }
             }
-            _ => self.report(t, cmd, Err("perintah tidak dikenal")),
+            _ => self.report(t, cmd, Err("unknown command")),
         }
     }
 
@@ -368,7 +370,7 @@ impl Shell {
             }
         }
         if let Some(i) = self.fs.resolve(self.cwd, path) {
-            return if !dir || (parents && self.fs.n[i].dir) { Ok(()) } else { Err("sudah ada") };
+            return if !dir || (parents && self.fs.n[i].dir) { Ok(()) } else { Err("already exists") };
         }
         let (d, name) = self.fs.split(self.cwd, path)?;
         self.fs.create(d, name, dir).map(|_| ())

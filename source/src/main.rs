@@ -7,8 +7,11 @@ use core::ptr::{addr_of_mut, read_unaligned};
 mod fs;
 mod gfx;
 mod shell;
+mod term;
+mod ps2;
+mod desktop;
 
-// Header Multiboot2 + entry point. GRUB masuk dalam mode 32-bit (BIOS maupun EFI).
+// Multiboot2 header + entry point. GRUB enters in 32-bit mode (BIOS or EFI).
 global_asm!(
     r#"
 .section .multiboot, "a"
@@ -54,15 +57,7 @@ _start:
 "#
 );
 
-unsafe fn inb(port: u16) -> u8 {
-    let value: u8;
-    unsafe { asm!("in al, dx", out("al") value, in("dx") port) };
-    value
-}
-
-unsafe fn outb(port: u16, value: u8) {
-    unsafe { asm!("out dx, al", in("dx") port, in("al") value) };
-}
+use ps2::{inb, outb};
 
 pub fn reboot() -> ! {
     unsafe { outb(0x64, 0xfe) };
@@ -70,14 +65,14 @@ pub fn reboot() -> ! {
 }
 
 #[derive(Clone, Copy)]
-pub enum Key { Char(u8), Enter, Back, Del, Tab, Left, Right, Up, Down, Home, End, ClearScreen, Cancel }
+pub enum Key { Char(u8), Enter, Back, Del, Tab, Left, Right, Up, Down, Home, End, ClearScreen, Cancel, F(u8), Switch, CloseWindow }
 
 // Scancode set 1, layout US.
 const LOWER: &[u8; 58] = b"\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
 const UPPER: &[u8; 58] = b"\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 
 #[derive(Default)]
-struct Kbd { shift: u8, ctrl: bool, caps: bool, ext: bool }
+struct Kbd { shift: u8, ctrl: bool, alt: bool, caps: bool, ext: bool }
 
 impl Kbd {
     fn decode(&mut self, code: u8) -> Option<Key> {
@@ -97,6 +92,7 @@ impl Kbd {
                 return None;
             }
             0x1d => { self.ctrl = down; return None }
+            0x38 => { self.alt = down; return None }
             _ => {}
         }
         if !down { return None }
@@ -104,7 +100,10 @@ impl Kbd {
             0x3a => { self.caps = !self.caps; return None }
             0x1c => Key::Enter,
             0x0e => Key::Back,
+            0x0f if self.alt => Key::Switch,
             0x0f => Key::Tab,
+            0x3e if self.alt => Key::CloseWindow,
+            0x3b..=0x3d => Key::F(code - 0x3b),
             0x4b => Key::Left,
             0x4d => Key::Right,
             0x48 => Key::Up,
@@ -129,12 +128,19 @@ impl Kbd {
 
 static mut FS: fs::Fs = fs::Fs::new();
 
+fn tsc() -> u64 {
+    unsafe { core::arch::x86::_rdtsc() }
+}
+
+extern "C" { static _end: u8; }
+
 #[no_mangle]
 extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     if magic != 0x36d76289 {
         halt();
     }
-    let mut term = None;
+    let mut canvas = None;
+    let mut ram_kb = 0;
     unsafe {
         let mut tag = info.add(8);
         loop {
@@ -143,11 +149,22 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
             if kind == 0 {
                 break;
             }
+            // Memory map: add up every usable region.
+            if kind == 6 {
+                let entry = read_unaligned(tag.add(8) as *const u32) as usize;
+                let mut at = 16;
+                while at + entry <= size {
+                    if read_unaligned(tag.add(at + 16) as *const u32) == 1 {
+                        ram_kb += (read_unaligned(tag.add(at + 8) as *const u64) >> 10) as u32;
+                    }
+                    at += entry;
+                }
+            }
             if kind == 8 {
                 let addr = read_unaligned(tag.add(8) as *const u64);
                 let bpp = *tag.add(28) as usize;
                 if (bpp == 32 || bpp == 24) && addr < 0xffff_0000 {
-                    term = Some(gfx::Term::new(
+                    canvas = Some(gfx::Canvas::new(
                         addr as usize as *mut u8,
                         read_unaligned(tag.add(16) as *const u32) as usize,
                         read_unaligned(tag.add(20) as *const u32) as usize,
@@ -159,29 +176,58 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
             tag = tag.add((size + 7) & !7);
         }
     }
-    let Some(mut t) = term else { halt() };
+    let Some(mut c) = canvas else { halt() };
 
-    let mut shell = shell::Shell::new(unsafe { &mut *addr_of_mut!(FS) });
-    t.print(b"SallyOS 0.3", gfx::PURPLE);
-    t.print(b"  ketik help\n", gfx::DIM);
-    shell.prompt(&mut t);
+    let shell = shell::Shell::new(unsafe { &mut *addr_of_mut!(FS) });
+    let mut d = desktop::Desktop::new(shell, c.w, c.h);
+    d.stats.ram_mb = (ram_kb + 512) / 1024;
+    d.stats.kernel_kb = (core::ptr::addr_of!(_end) as u32 - 0x100000) / 1024;
+    ps2::init_mouse();
+
     let mut kbd = Kbd::default();
+    let mut mouse = ps2::Mouse::default();
+    let (mut dirty, mut busy, mut start, mut polls) = (true, 0u64, tsc(), 0u32);
+    d.stats.time = ps2::time();
     loop {
-        t.flush();
-        unsafe {
-            let status = inb(0x64);
-            if status & 1 == 0 {
-                core::hint::spin_loop();
-                continue;
-            }
-            let code = inb(0x60);
+        let t0 = tsc();
+        let mut worked = false;
+        for _ in 0..64 {
+            let status = unsafe { inb(0x64) };
+            if status & 1 == 0 { break }
+            let byte = unsafe { inb(0x60) };
             if status & 0x20 != 0 {
-                continue; // data touchpad
-            }
-            if let Some(key) = kbd.decode(code) {
-                shell.key(key, &mut t);
+                if let Some((dx, dy, left)) = mouse.feed(byte) {
+                    // `uptime` gives a coarse double-click window of one second.
+                    d.pointer(dx, dy, left, d.stats.uptime);
+                    worked = true;
+                }
+            } else if let Some(key) = kbd.decode(byte) {
+                d.key(key);
+                worked = true;
             }
         }
+        dirty |= worked;
+        polls = polls.wrapping_add(1);
+        if polls % 2000 == 0 {
+            let now = ps2::time();
+            if now != d.stats.time {
+                let total = tsc() - start;
+                // 64-bit division is unavailable without extra runtime code, so scale down first.
+                d.stats.load = ((busy >> 16) as u32 * 100) / ((total >> 16) as u32).max(1);
+                d.stats.uptime += 1;
+                d.stats.time = now;
+                busy = 0;
+                start = tsc();
+                dirty = true;
+            }
+        }
+        if dirty {
+            d.render(&mut c);
+            c.present();
+            dirty = false;
+            busy += tsc() - t0;
+        }
+        core::hint::spin_loop();
     }
 }
 

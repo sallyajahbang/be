@@ -1,4 +1,4 @@
-//! Filesystem di RAM. Node 0 adalah "/". Isinya hilang saat restart.
+//! RAM filesystem. Node 0 is "/". Contents are lost on restart.
 pub const NODES: usize = 128;
 pub const NAME: usize = 32;
 pub const DATA: usize = 4096;
@@ -44,7 +44,7 @@ impl Fs {
         Some(at)
     }
 
-    /// Pecah path menjadi (folder induk, nama terakhir).
+    /// Splits a path into (parent folder, last name).
     pub fn split<'a>(&self, cwd: usize, path: &'a [u8]) -> R<(usize, &'a [u8])> {
         let mut p = path;
         while p.len() > 1 && p.ends_with(b"/") { p = &p[..p.len() - 1] }
@@ -52,15 +52,15 @@ impl Fs {
             Some(i) => (self.resolve(cwd, &p[..i + 1]), &p[i + 1..]),
             None => (Some(cwd), p),
         };
-        let dir = dir.filter(|&d| self.n[d].dir).ok_or("folder tidak ditemukan")?;
+        let dir = dir.filter(|&d| self.n[d].dir).ok_or("folder not found")?;
         Ok((dir, name))
     }
 
     fn valid(name: &[u8]) -> R<()> {
         if name.is_empty() || name == b"." || name == b".." || name.iter().any(|c| b" /\"'>".contains(c)) {
-            Err("nama tidak valid")
+            Err("invalid name")
         } else if name.len() > NAME {
-            Err("nama terlalu panjang")
+            Err("name too long")
         } else {
             Ok(())
         }
@@ -73,8 +73,8 @@ impl Fs {
 
     pub fn create(&mut self, parent: usize, name: &[u8], dir: bool) -> R<usize> {
         Self::valid(name)?;
-        if self.children(parent).any(|i| self.name(i) == name) { return Err("sudah ada") }
-        let i = (1..NODES).find(|&i| !self.n[i].used).ok_or("filesystem penuh")?;
+        if self.children(parent).any(|i| self.name(i) == name) { return Err("already exists") }
+        let i = (1..NODES).find(|&i| !self.n[i].used).ok_or("filesystem full")?;
         self.n[i].used = true;
         self.n[i].dir = dir;
         self.n[i].parent = parent;
@@ -83,7 +83,7 @@ impl Fs {
         Ok(i)
     }
 
-    /// Apakah `i` sama dengan `top` atau berada di dalamnya.
+    /// Whether `i` is `top` or inside it.
     pub fn inside(&self, mut i: usize, top: usize) -> bool {
         loop {
             if i == top { return true }
@@ -98,7 +98,7 @@ impl Fs {
         for i in 1..NODES { if dead[i] { self.n[i].used = false } }
     }
 
-    /// Tujuan cp/mv: kalau berupa folder, masuk ke dalamnya.
+    /// cp/mv destination: a folder means "into it".
     fn target<'a>(&'a self, cwd: usize, src: usize, dst: &'a [u8], buf: &'a mut [u8; NAME]) -> R<(usize, &'a [u8])> {
         match self.resolve(cwd, dst) {
             Some(d) if self.n[d].dir => {
@@ -111,7 +111,7 @@ impl Fs {
     }
 
     pub fn transfer(&mut self, cwd: usize, src: usize, dst: &[u8], copy: bool) -> R<()> {
-        if src == ROOT { return Err("tidak bisa untuk /") }
+        if src == ROOT { return Err("not allowed on /") }
         let mut buf = [0; NAME];
         let mut name = [0; NAME];
         let (parent, len) = {
@@ -121,11 +121,11 @@ impl Fs {
             (p, n.len())
         };
         let name = &name[..len];
-        if self.inside(parent, src) { return Err("tujuan ada di dalam sumber") }
+        if self.inside(parent, src) { return Err("destination is inside source") }
         let old = self.children(parent).find(|&i| self.name(i) == name);
         if let Some(old) = old {
-            if old == src { return Err("sumber dan tujuan sama") }
-            if self.n[old].dir || self.n[src].dir { return Err("tujuan sudah ada") }
+            if old == src { return Err("source and destination are the same") }
+            if self.n[old].dir || self.n[src].dir { return Err("destination exists") }
             self.n[old].used = false;
         }
         if copy {
@@ -140,7 +140,7 @@ impl Fs {
     fn copy(&mut self, src: usize, parent: usize, name: &[u8]) -> R<()> {
         let mut count = 0;
         for i in 1..NODES { if self.n[i].used && self.inside(i, src) { count += 1 } }
-        if count > (1..NODES).filter(|&i| !self.n[i].used).count() { return Err("filesystem penuh") }
+        if count > (1..NODES).filter(|&i| !self.n[i].used).count() { return Err("filesystem full") }
         let top = self.create(parent, name, self.n[src].dir)?;
         self.copy_into(src, top)
     }
@@ -163,9 +163,9 @@ impl Fs {
     }
 
     pub fn write(&mut self, i: usize, text: &[u8], append: bool) -> R<()> {
-        if self.n[i].dir { return Err("itu folder") }
+        if self.n[i].dir { return Err("is a folder") }
         let start = if append { self.n[i].len } else { 0 };
-        if start + text.len() + 1 > DATA { return Err("file penuh (maks 4 KB)") }
+        if start + text.len() + 1 > DATA { return Err("file full (max 4 KB)") }
         self.n[i].data[start..start + text.len()].copy_from_slice(text);
         self.n[i].data[start + text.len()] = b'\n';
         self.n[i].len = start + text.len() + 1;
@@ -177,7 +177,7 @@ impl Fs {
             out[0] = b'/';
             return 1;
         }
-        // Disusun dari belakang; path yang terlalu dalam dipotong di depan.
+        // Built backwards; very deep paths are cut at the front.
         let mut at = 256;
         let mut n = i;
         while n != ROOT {
