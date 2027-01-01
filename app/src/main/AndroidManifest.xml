@@ -2,7 +2,7 @@
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
   <application android:label="Sally Macro" android:icon="@drawable/ic_app" android:theme="@style/Theme.Sally" android:extractNativeLibs="true">
-    <activity android:name=".MainActivity" android:exported="true">
+    <activity android:name=".MainActivity" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize" android:exported="true">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
         <category android:name="android.intent.category.LAUNCHER"/>

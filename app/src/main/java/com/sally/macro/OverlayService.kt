@@ -164,6 +164,7 @@ class OverlayService : Service() {
         bind()
         lastRot = wm.defaultDisplay.rotation
         redraw = { draw() }
+        ui.post(gameTick)
         getSystemService(DisplayManager::class.java).registerDisplayListener(rotation, ui)
         registerReceiver(screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
         panel = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -270,7 +271,8 @@ class OverlayService : Service() {
     companion object { var redraw: (() -> Unit)? = null }
 
     // sembunyikan semua overlay saat merekam layar penuh
-    private val hideAll get() = RecorderService.running && prefs.getBoolean("hide_rec", Build.VERSION.SDK_INT < 34)
+    private val hideAll get() = !inGame ||
+        RecorderService.running && prefs.getBoolean("hide_rec", Build.VERSION.SDK_INT < 34)
 
     private fun drawRings() {
         val s = screen()
@@ -745,6 +747,10 @@ class OverlayService : Service() {
         lp.flags = focus or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         wm.updateViewLayout(root, lp)
+        if (root.visibility != View.VISIBLE || root.alpha == 0f) {
+            root.alpha = 0f; root.scaleX = 0.92f; root.scaleY = 0.92f
+            root.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start()
+        }
         root.visibility = View.VISIBLE
         drawRings()
     }
@@ -761,15 +767,18 @@ class OverlayService : Service() {
             background = Skin.of(this@OverlayService, dp(18).toFloat())
         }
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun tab(k: String, name: String, icon: Int, act: () -> Unit) = btn(name, icon, action = act).also {
-            side.addView(it, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(6) })
+        fun tab(k: String, name: String, icon: Int, act: () -> Unit) = btn(name, icon, text = true, action = act).apply {
+            iconGravity = MaterialButton.ICON_GRAVITY_TOP; textSize = 10f; cornerRadius = dp(14); maxLines = 1
+            setPadding(dp(2), dp(5), dp(2), dp(3))
+        }.also {
+            side.addView(it, LinearLayout.LayoutParams(dp(78), -2).apply { bottomMargin = dp(4) })
             if (k.isNotEmpty()) nav[k] = it
         }
         tab("profiles", "Weapons", R.drawable.ic_menu) { go("profiles") }
         tab("main", "Buttons", R.drawable.ic_tune) { go("main") }
         tab("cross", "Crosshair", R.drawable.ic_aim) { go("cross") }
         tab("config", "Configs", R.drawable.ic_save) { go("config") }
-        tab("", "Edit positions", R.drawable.ic_move) { startEdit() }
+        tab("", "Layout", R.drawable.ic_move) { startEdit() }
         root.addView(side, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = dp(10) })
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(0, -1, 1f))
@@ -782,6 +791,7 @@ class OverlayService : Service() {
         val lp = params((s.x * 0.66f).toInt(), (s.y * 0.9f).toInt())
         lp.x = (s.x * 0.17f).toInt(); lp.y = (s.y * 0.05f).toInt()
         popup = root
+        root.alpha = 0f
         wm.addView(root, lp)
         return root
     }
@@ -1030,13 +1040,99 @@ class OverlayService : Service() {
         } catch (e: RemoteException) { active = false; macro = null; toast("Service disconnected") }
     }
 
+    // overlay hanya tampil saat game yang terdaftar ada di depan
+    private var inGame = false
+    private var alive = true
+    private val gameTick = object : Runnable {
+        override fun run() {
+            val m = macro
+            kotlin.concurrent.thread {
+                val out = sh(m, "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | head -1")
+                ui.post {
+                    if (!alive) return@post
+                    val pkg = Regex(" ([A-Za-z0-9_.]+)/").find(out)?.groupValues?.get(1)
+                    if (pkg != null && !out.contains("RecordActivity")) {
+                        val game = pkg in getSharedPreferences("games", 0).getStringSet("list", emptySet())!!
+                        if (game != inGame) {
+                            inGame = game
+                            if (!game) {
+                                if (editing) finishEdit(true)
+                                closePopup(); open = false
+                                if (active) setActive(false)
+                            }
+                            draw()
+                        }
+                    }
+                    ui.removeCallbacks(this); ui.postDelayed(this, 1000)
+                }
+            }
+        }
+    }
+
+    private fun sh(m: IMacro?, cmd: String) =
+        try { m?.shell(arrayOf("sh", "-c", cmd)) ?: "" } catch (_: RemoteException) { "" }
+
+    // statistik hanya dibaca selagi panel terbuka
+    private val stats = HashMap<String, TextView>()
+    private var cpuLast = 0L to 0L
+    private var frameLast = 0L to 0L
+    private val statsTick = object : Runnable {
+        override fun run() {
+            val m = macro
+            kotlin.concurrent.thread {
+                val out = sh(m, "head -1 /proc/stat; echo G $(cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage " +
+                    "/sys/kernel/ged/hal/gpu_utilization /sys/class/misc/mali0/device/utilization 2>/dev/null | head -1); " +
+                    "for z in /sys/class/thermal/thermal_zone*; do case $(cat \$z/type 2>/dev/null) in " +
+                    "*cpu*) echo T $(cat \$z/temp 2>/dev/null); break;; esac; done; " +
+                    "dumpsys SurfaceFlinger --timestats -dump -maxlayers 1 | grep -m1 totalFrames")
+                ui.post { if (alive && open) { showStats(out); ui.removeCallbacks(this); ui.postDelayed(this, 1000) } }
+            }
+        }
+    }
+
+    private fun showStats(out: String) {
+        val lines = out.lines()
+        fun field(tag: String) = lines.firstOrNull { it.startsWith("$tag ") }?.split(Regex("\\s+"))
+            ?.getOrNull(1)?.trimEnd('%')?.toIntOrNull()
+        lines.firstOrNull { it.startsWith("cpu") }?.split(Regex("\\s+"))?.drop(1)?.mapNotNull { it.toLongOrNull() }?.let {
+            if (it.size > 4) {
+                val total = it.take(8).sum(); val idle = it[3] + it[4]
+                val dt = total - cpuLast.first
+                if (cpuLast.first > 0 && dt > 0) stats["CPU"]?.text = "${100 - (idle - cpuLast.second) * 100 / dt}%\nCPU"
+                cpuLast = total to idle
+            }
+        }
+        stats["GPU"]?.text = (field("G")?.let { "$it%" } ?: "--") + "\nGPU"
+        val now = android.os.SystemClock.elapsedRealtime()
+        Regex("totalFrames\\s*=\\s*(\\d+)").find(out)?.groupValues?.get(1)?.toLong()?.let {
+            val dt = now - frameLast.second
+            if (dt in 1..2500 && it >= frameLast.first) stats["FPS"]?.text = "${(it - frameLast.first) * 1000 / dt}\nFPS"
+            frameLast = it to now
+        }
+        val battery = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val mem = ActivityManager.MemoryInfo().also { getSystemService(ActivityManager::class.java).getMemoryInfo(it) }
+        val cpuTemp = field("T")?.let { "CPU ${if (it > 1000) it / 1000 else it}°   " } ?: ""
+        stats["info"]?.text = cpuTemp + "Batt ${battery?.getIntExtra("level", 0)}%  " +
+            "${(battery?.getIntExtra("temperature", 0) ?: 0) / 10}°   RAM ${100 - mem.availMem * 100 / mem.totalMem}%"
+    }
+
+    private fun tile(label: String, icon: Int, on: Boolean = false, act: () -> Unit) =
+        btn(label, icon, if (on) BLUE else attr(M.attr.colorSurfaceContainerHigh), text = true, action = act).apply {
+            iconGravity = MaterialButton.ICON_GRAVITY_TOP; textSize = 10f; cornerRadius = dp(14); maxLines = 1
+            setPadding(0, dp(6), 0, dp(4))
+        }
+
+    private var wasOpen = false
     private fun draw() {
         panel.removeAllViews()
-        panel.visibility = if (hideAll) View.GONE else View.VISIBLE
+        panel.visibility = if (hideAll && !editing) View.GONE else View.VISIBLE
         if (!editing) killTool()
         drawRings(); drawLabel(); drawCross(); drawFps()
+        val opening = open && !wasOpen
+        wasOpen = open && !editing
+        if (!open || editing) ui.removeCallbacks(statsTick)
+        panel.background = null
         if (!open && !editing) {
-            panel.background = null
             val handle = View(this).apply {
                 background = GradientDrawable().apply {
                     cornerRadii = floatArrayOf(0f, 0f, 20f, 20f, 20f, 20f, 0f, 0f)
@@ -1047,50 +1143,79 @@ class OverlayService : Service() {
             panel.addView(handle, LinearLayout.LayoutParams(dp(12), dp(56)))
             return
         }
-        panel.background = GradientDrawable().apply {
-            cornerRadii = floatArrayOf(0f, 0f, 48f, 48f, 48f, 48f, 0f, 0f); setColor(0xF2000000.toInt())
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                cornerRadii = floatArrayOf(0f, 0f, 60f, 60f, 60f, 60f, 0f, 0f); setColor(0xF2000000.toInt())
+                setStroke(dp(1), 0x66FF5A5F)
+            }
         }
-        fun item(label: String, icon: Int, act: () -> Unit): MaterialButton {
-            val b = btn(label, icon, action = act)
-            panel.addView(b, LinearLayout.LayoutParams(-2, -2))
-            b.translationX = -dp(160).toFloat(); b.animate().translationX(0f).setDuration(150)
-            return b
+        fun line(vararg views: View) {
+            val r = LinearLayout(this).apply { gravity = Gravity.CENTER }
+            views.forEach { r.addView(it, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) }) }
+            box.addView(r)
         }
         if (editing) {
-            item("Save", R.drawable.ic_check) { finishEdit(true) }
-            item("Cancel", R.drawable.ic_close) { finishEdit(false) }
-            fun tint(on: Boolean) = ColorStateList.valueOf(if (on) BLUE else GREY)
-            val snapButton = item("Snap", R.drawable.ic_snap) {}
-            snapButton.backgroundTintList = tint(prefs.getBoolean("snap", true))
-            snapButton.setOnClickListener {
-                val on = !prefs.getBoolean("snap", true)
-                prefs.edit().putBoolean("snap", on).apply(); snapButton.backgroundTintList = tint(on)
-                toast(if (on) "Snap on" else "Snap off")
-            }
+            line(tile("Save", R.drawable.ic_check, true) { finishEdit(true) },
+                tile("Cancel", R.drawable.ic_close) { finishEdit(false) },
+                tile("Snap", R.drawable.ic_snap, prefs.getBoolean("snap", true)) {
+                    prefs.edit().putBoolean("snap", !prefs.getBoolean("snap", true)).apply(); draw()
+                })
         } else {
-            item(if (active) "Stop" else "Start", if (active) R.drawable.ic_stop else R.drawable.ic_play) {
-                closePopup(); setActive(!active); open = false; draw()
+            box.addView(note(java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date()) + "   Sally Turbo", 12f))
+            val gauges = LinearLayout(this).apply { gravity = Gravity.CENTER }
+            for ((key, size) in listOf("CPU" to 58, "FPS" to 76, "GPU" to 58)) {
+                val v = note("--\n$key", if (key == "FPS") 16f else 12f).apply {
+                    gravity = Gravity.CENTER
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setStroke(dp(3), PINK) }
+                }
+                stats[key] = v
+                gauges.addView(v, LinearLayout.LayoutParams(dp(size), dp(size)).apply { setMargins(dp(8), 0, dp(8), 0) })
             }
+            box.addView(gauges)
+            val info = note("", 11f).apply { gravity = Gravity.CENTER }
+            stats["info"] = info; box.addView(info)
             val hidden = prefs.getBoolean("hide", false)
-            item("Hide buttons", if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye) {
-                prefs.edit().putBoolean("hide", !hidden).apply(); draw()
-            }
-            item("Record", if (RecorderService.running) R.drawable.ic_stop else R.drawable.ic_record) {
-                if (RecorderService.running) stopService(Intent(this, RecorderService::class.java))
-                else startActivity(Intent(this, RecordActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                open = false; draw()
-            }
-            item("Editor", R.drawable.ic_tune) {
-                if (screen().x < screen().y) toast("Rotate to landscape")
-                else { if (active) setActive(false); open = false; draw(); showPopup() }
-            }
-            item("Close app", R.drawable.ic_close) { stopSelf() }
+            line(tile(if (active) "Stop" else "Start", if (active) R.drawable.ic_stop else R.drawable.ic_play, active) {
+                    setActive(!active); open = false; draw()
+                },
+                tile("Editor", R.drawable.ic_tune) {
+                    if (screen().x < screen().y) toast("Rotate to landscape")
+                    else { if (active) setActive(false); open = false; draw(); showPopup() }
+                },
+                tile("Layout", R.drawable.ic_move) { if (active) setActive(false); startEdit() })
+            line(tile("Buttons", if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye, !hidden) {
+                    prefs.edit().putBoolean("hide", !hidden).apply(); draw()
+                },
+                tile("Crosshair", R.drawable.ic_aim, prefs.getBoolean("x_on", false)) {
+                    prefs.edit().putBoolean("x_on", !prefs.getBoolean("x_on", false)).apply(); draw()
+                },
+                tile("Record", if (RecorderService.running) R.drawable.ic_stop else R.drawable.ic_record, RecorderService.running) {
+                    if (RecorderService.running) stopService(Intent(this, RecorderService::class.java))
+                    else startActivity(Intent(this, RecordActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    open = false; draw()
+                })
+            line(tile("Launcher", R.drawable.ic_app) {
+                    open = false; draw()
+                    startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                },
+                tile("Close", R.drawable.ic_close) { stopSelf() })
+            ui.removeCallbacks(statsTick)
+            val m = macro
+            kotlin.concurrent.thread { sh(m, "dumpsys SurfaceFlinger --timestats -enable"); ui.post(statsTick) }
+        }
+        panel.addView(box, LinearLayout.LayoutParams(dp(250), -2))
+        if (opening) {
+            box.translationX = -dp(260).toFloat(); box.alpha = 0f
+            box.animate().translationX(0f).alpha(1f).setDuration(220)
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         }
     }
 
     override fun onDestroy() {
         Shizuku.removeBinderDeadListener(shizukuDead)
                 redraw = null
+        alive = false; ui.removeCallbacks(gameTick); ui.removeCallbacks(statsTick)
         stopFps()
         cross?.let { wm.removeView(it) }
         ui.removeCallbacks(watch)
