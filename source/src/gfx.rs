@@ -31,13 +31,14 @@ pub struct Canvas {
     pub w: usize, pub h: usize,
     back: &'static mut [u32; MAXW * MAXH],
     front: &'static mut [u32; MAXW * MAXH],
+    pointer: (usize, usize),
 }
 
 impl Canvas {
     pub unsafe fn new(fb: *mut u8, pitch: usize, width: usize, height: usize, bpp: usize) -> Canvas {
         unsafe {
             Canvas { fb, pitch, bytes: bpp / 8, w: width.min(MAXW), h: height.min(MAXH),
-                back: &mut *addr_of_mut!(BACK), front: &mut *addr_of_mut!(FRONT) }
+                back: &mut *addr_of_mut!(BACK), front: &mut *addr_of_mut!(FRONT), pointer: (0, 0) }
         }
     }
 
@@ -47,10 +48,6 @@ impl Canvas {
         for row in y..(y + h).min(self.h) {
             self.back[row * self.w + x..row * self.w + x1].fill(c);
         }
-    }
-
-    pub fn dot(&mut self, x: usize, y: usize, c: u32) {
-        if x < self.w && y < self.h { self.back[y * self.w + x] = c }
     }
 
     /// Draws text up to x = `end`; returns the new x.
@@ -74,23 +71,46 @@ impl Canvas {
         x
     }
 
+    fn show(&mut self, i: usize, x: usize, y: usize, c: u32) {
+        if c == self.front[i] { return }
+        self.front[i] = c;
+        unsafe {
+            let p = self.fb.add(y * self.pitch + x * self.bytes);
+            if self.bytes == 4 {
+                write_volatile(p as *mut u32, c);
+            } else {
+                for k in 0..3 { write_volatile(p.add(k), (c >> (8 * k)) as u8) }
+            }
+        }
+    }
+
     pub fn present(&mut self) {
         for y in 0..self.h {
             let r = y * self.w..(y + 1) * self.w;
             if self.back[r.clone()] == self.front[r.clone()] { continue }
-            for (x, i) in r.enumerate() {
-                let c = self.back[i];
-                if c == self.front[i] { continue }
-                self.front[i] = c;
-                unsafe {
-                    let p = self.fb.add(y * self.pitch + x * self.bytes);
-                    if self.bytes == 4 {
-                        write_volatile(p as *mut u32, c);
-                    } else {
-                        for k in 0..3 { write_volatile(p.add(k), (c >> (8 * k)) as u8) }
-                    }
-                }
+            for (x, i) in r.enumerate() { self.show(i, x, y, self.back[i]) }
+        }
+    }
+
+    /// Draws the pointer straight to the screen, so moving it never redraws the desktop.
+    pub fn cursor(&mut self, at: (usize, usize)) {
+        let old = core::mem::replace(&mut self.pointer, at);
+        for y in old.1..(old.1 + 16).min(self.h) {
+            for x in old.0..(old.0 + 12).min(self.w) {
+                let i = y * self.w + x;
+                self.show(i, x, y, self.back[i]);
             }
         }
+        for row in 0..16 {
+            let len = if row < 12 { row + 1 } else { 16 - row };
+            for col in 0..len {
+                let (x, y) = (at.0 + col, at.1 + row);
+                if x >= self.w || y >= self.h { continue }
+                let edge = col == 0 || col == len - 1 || row == 15;
+                self.show(y * self.w + x, x, y, if edge { 0 } else { 0xffffff });
+            }
+        }
+        // Push write-combined pixels out to the display now.
+        unsafe { core::arch::x86::_mm_sfence() }
     }
 }

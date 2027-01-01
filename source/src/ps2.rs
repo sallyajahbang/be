@@ -11,13 +11,16 @@ pub unsafe fn outb(port: u16, v: u8) {
     unsafe { asm!("out dx, al", in("dx") port, in("al") v) };
 }
 
+// One status read takes about 1 us, so these limits are real-time-ish.
 fn wait_write() {
-    for _ in 0..100_000 { if unsafe { inb(0x64) } & 2 == 0 { break } }
+    for _ in 0..500_000 { if unsafe { inb(0x64) } & 2 == 0 { break } }
 }
 
-fn read() -> u8 {
-    for _ in 0..100_000 { if unsafe { inb(0x64) } & 1 != 0 { break } }
-    unsafe { inb(0x60) }
+fn read(limit: u32) -> Option<u8> {
+    for _ in 0..limit {
+        if unsafe { inb(0x64) } & 1 != 0 { return Some(unsafe { inb(0x60) }) }
+    }
+    None
 }
 
 fn write(port: u16, v: u8) {
@@ -25,38 +28,68 @@ fn write(port: u16, v: u8) {
     unsafe { outb(port, v) }
 }
 
+fn flush() {
+    for _ in 0..64 { if read(2_000).is_none() { break } }
+}
+
+/// Sends a byte to the touchpad and waits for its ACK.
+fn command(v: u8) -> bool {
+    for _ in 0..3 {
+        write(0x64, 0xd4);
+        write(0x60, v);
+        match read(500_000) {
+            Some(0xfa) => return true,
+            Some(0xfe) => continue, // resend request
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub fn init_mouse() {
-    unsafe { for _ in 0..32 { if inb(0x64) & 1 == 0 { break } inb(0x60); } }
+    flush();
     write(0x64, 0xa8);
     write(0x64, 0x20);
-    let cfg = read() & !0x20;
+    let cfg = read(500_000).unwrap_or(0x47) & !0x20;
     write(0x64, 0x60);
     write(0x60, cfg);
-    for cmd in [0xf6, 0xf4] {
-        write(0x64, 0xd4);
-        write(0x60, cmd);
-        read();
+    // A full reset drops any vendor mode (4/6-byte packets) the firmware left on.
+    if command(0xff) {
+        read(3_000_000); // self-test result 0xAA
+        read(500_000); // device id
     }
+    for v in [0xf6, 0xe8, 0x02, 0xf3, 80, 0xf4] { command(v); }
+    flush();
 }
 
 #[derive(Default)]
-pub struct Mouse { packet: [u8; 3], n: usize }
+pub struct Mouse { packet: [u8; 3], n: usize, last: u64 }
 
 impl Mouse {
+    /// True between packets, when it is safe to spend time drawing.
+    pub fn idle(&self, now: u64) -> bool { self.n == 0 || now - self.last > STALE }
+
     /// Returns (dx, dy, left button) once a full packet arrives.
-    pub fn feed(&mut self, b: u8) -> Option<(i32, i32, bool)> {
-        if self.n == 0 && b & 8 == 0 { return None }
+    pub fn feed(&mut self, b: u8, now: u64) -> Option<(i32, i32, bool)> {
+        // A long gap means a byte was lost: start over instead of staying shifted.
+        if now - self.last > STALE { self.n = 0 }
+        self.last = now;
+        if self.n == 0 && b & 0xc8 != 0x08 { return None }
         self.packet[self.n] = b;
         self.n += 1;
         if self.n < 3 { return None }
         self.n = 0;
         let [f, x, y] = self.packet;
-        if f & 0xc0 != 0 { return None }
         let dx = x as i32 - if f & 0x10 != 0 { 256 } else { 0 };
         let dy = y as i32 - if f & 0x20 != 0 { 256 } else { 0 };
-        Some((dx, -dy, f & 1 != 0))
+        // Gentle acceleration: precise when slow, quicker when swiping.
+        let speed = |d: i32| if d.abs() > 6 { d * 2 - 6 * d.signum() } else { d };
+        Some((speed(dx), -speed(dy), f & 1 != 0))
     }
 }
+
+/// About 25-50 ms of TSC cycles.
+const STALE: u64 = 60_000_000;
 
 fn cmos(reg: u8) -> u8 {
     unsafe { outb(0x70, reg); inb(0x71) }

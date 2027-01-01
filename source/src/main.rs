@@ -10,6 +10,7 @@ mod shell;
 mod term;
 mod ps2;
 mod desktop;
+mod video;
 
 // Multiboot2 header + entry point. GRUB enters in 32-bit mode (BIOS or EFI).
 global_asm!(
@@ -164,6 +165,9 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 let addr = read_unaligned(tag.add(8) as *const u64);
                 let bpp = *tag.add(28) as usize;
                 if (bpp == 32 || bpp == 24) && addr < 0xffff_0000 {
+                    let pitch = read_unaligned(tag.add(16) as *const u32);
+                    let height = read_unaligned(tag.add(24) as *const u32);
+                    video::write_combine(addr as u32, pitch * height);
                     canvas = Some(gfx::Canvas::new(
                         addr as usize as *mut u8,
                         read_unaligned(tag.add(16) as *const u32) as usize,
@@ -186,27 +190,26 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
 
     let mut kbd = Kbd::default();
     let mut mouse = ps2::Mouse::default();
+    let mut moved = true;
     let (mut dirty, mut busy, mut start, mut polls) = (true, 0u64, tsc(), 0u32);
     d.stats.time = ps2::time();
     loop {
         let t0 = tsc();
-        let mut worked = false;
         for _ in 0..64 {
             let status = unsafe { inb(0x64) };
             if status & 1 == 0 { break }
             let byte = unsafe { inb(0x60) };
             if status & 0x20 != 0 {
-                if let Some((dx, dy, left)) = mouse.feed(byte) {
+                if let Some((dx, dy, left)) = mouse.feed(byte, tsc()) {
                     // `uptime` gives a coarse double-click window of one second.
-                    d.pointer(dx, dy, left, d.stats.uptime);
-                    worked = true;
+                    dirty |= d.pointer(dx, dy, left, d.stats.uptime);
+                    moved = true;
                 }
             } else if let Some(key) = kbd.decode(byte) {
                 d.key(key);
-                worked = true;
+                dirty = true;
             }
         }
-        dirty |= worked;
         polls = polls.wrapping_add(1);
         if polls % 2000 == 0 {
             let now = ps2::time();
@@ -221,10 +224,14 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 dirty = true;
             }
         }
-        if dirty {
-            d.render(&mut c);
-            c.present();
+        if (dirty || moved) && mouse.idle(tsc()) {
+            if dirty {
+                d.render(&mut c);
+                c.present();
+            }
+            c.cursor(d.mouse);
             dirty = false;
+            moved = false;
             busy += tsc() - t0;
         }
         core::hint::spin_loop();

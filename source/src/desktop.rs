@@ -73,7 +73,7 @@ fn hit(p: (usize, usize), x: usize, y: usize, w: usize, h: usize) -> bool {
 impl Desktop {
     pub fn new(mut shell: Shell, w: usize, h: usize) -> Desktop {
         let mut term = Term::new(SIZE[TERM].0.min(w) - 16);
-        term.print(b"SallyOS 0.4", PURPLE);
+        term.print(b"SallyOS 0.4.1", PURPLE);
         term.print(b"  type help\n", DIM);
         shell.prompt(&mut term);
         let files = Files { dir: shell.cwd, sel: None, top: 0, view: None, clip: None, rename: None, msg: "", last_click: (0, 0) };
@@ -225,16 +225,19 @@ impl Desktop {
         }
     }
 
-    pub fn pointer(&mut self, dx: i32, dy: i32, left: bool, now: u32) {
+    pub fn pointer(&mut self, dx: i32, dy: i32, left: bool, now: u32) -> bool {
         let step = |v: usize, d: i32, max: usize| (v as i32 + d).clamp(0, max as i32 - 1) as usize;
         self.mouse = (step(self.mouse.0, dx, self.w), step(self.mouse.1, dy, self.h));
         let pressed = left && !self.down;
         self.down = left;
+        let released = !left && self.drag.is_some();
         if !left { self.drag = None }
         if let Some((app, ox, oy)) = self.drag {
             self.pos[app] = (self.mouse.0.saturating_sub(ox), self.mouse.1.saturating_sub(oy).min(self.h - BAR - TITLE));
         }
         if pressed { self.click(now) }
+        // Only these need the desktop redrawn; plain movement just moves the pointer.
+        pressed || released || self.drag.is_some()
     }
 
     fn click(&mut self, now: u32) {
@@ -326,15 +329,6 @@ impl Desktop {
         let (h, m, _) = self.stats.time;
         let clock = [b'0' + h / 10, b'0' + h % 10, b':', b'0' + m / 10, b'0' + m % 10];
         c.text(c.w - 60, top + 8, c.w, &clock, 0xd8dee9);
-        // Mouse cursor
-        let (mx, my) = self.mouse;
-        for row in 0..16 {
-            let len = if row < 12 { row + 1 } else { 16 - row };
-            for col in 0..len {
-                let edge = col == 0 || col == len - 1 || row == 15;
-                c.dot(mx + col, my + row, if edge { 0 } else { 0xffffff });
-            }
-        }
     }
 
     fn draw_files(&self, c: &mut Canvas, x: usize, y: usize, w: usize, h: usize) {
