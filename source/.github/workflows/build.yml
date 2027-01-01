@@ -1,0 +1,14 @@
+name: build
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install nightly --component rust-src && rustup default nightly
+      - run: sh build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sallyos
+          path: sallyos.bin
