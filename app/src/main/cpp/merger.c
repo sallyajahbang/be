@@ -87,7 +87,7 @@ static void to_land(int x, int y, double *lx, double *ly) {
     *ly = flip ? u : 1 - u;
 }
 
-struct trig { int mode, slot, down, was, pending, block, grp; double base0; double tx, ty, r, px, py, val, cur, next, fire; };
+struct trig { int mode, slot, down, was, pending, block, grp; double base0; double tx, ty, r, px, py, val, cur, next, fire, start, cycle, period; };
 struct button { int parent, block, grp; double x, y, r, *val; };
 static double aspect;
 static struct trig *tr;
@@ -190,6 +190,16 @@ int main(int argc, char **argv) {
         for (int k = 0; k < nt; k++) if (tr[k].grp == gr) tr[k].val = bt[set].val[k];
     }
     printf("jalan %d %d %d \n", gr + 1, cp + 1, cs + 1); fflush(stdout);
+    // putaran = langkah terakhir + jeda sebelum langkah pertama (minimal 70 ms)
+    for (int a = 0; a < nt; a++) {
+        double first = tr[a].val, last = tr[a].val;
+        for (int b = 0; b < nt; b++)
+            if (tr[b].mode == 5 && tr[b].grp == tr[a].grp && tr[b].tx == tr[a].tx && tr[b].ty == tr[a].ty) {
+                if (tr[b].val < first) first = tr[b].val;
+                if (tr[b].val > last) last = tr[b].val;
+            }
+        tr[a].period = (last - first + (first > 70 ? first : 70)) / 1000;
+    }
     int sx[32] = {0}, sy[32] = {0}, fresh[32] = {0}, held[32];
     double lx[32], ly[32];
     memset(held, 0, sizeof held);
@@ -316,15 +326,20 @@ int main(int argc, char **argv) {
         for (int k = 0; k < nt; k++) {
             struct trig *g = &tr[k];
             int on = 0;
-            if (!live || g->grp != gr) { g->pending = 0; g->fire = 0; }
+            if (!live || g->grp != gr) { g->pending = 0; g->fire = 0; g->cycle = 0; }
             for (int i = 0; i < 32; i++) if (live && g->grp == gr && held[i] && near(lx[i], ly[i], g->tx, g->ty, g->r)) on = 1;
             // 0 geser, 1 rapid, 2 tap, 3 tahan, 4 tap saat tekan dan lepas, 5 tap berurutan
             int tap = g->mode == 2 || g->mode >= 4, edge = on && !g->was, fall = !on && g->was;
             g->was = on;
             if (edge && (g->mode == 2 || g->mode == 4)) g->pending++;
             if (fall && g->mode == 4) g->pending++;
-            if (edge && g->mode == 5) g->fire = t + g->val / 1000;
-            if (g->fire > 0 && t >= g->fire) { g->pending++; g->fire = 0; }
+            if (edge && g->mode == 5) { g->start = t; g->fire = t + g->val / 1000; g->cycle = t + g->period; }
+            if (g->fire > 0 && t >= g->fire) { g->pending = g->mode == 5 ? 1 : g->pending + 1; g->fire = 0; }
+            // urutan: diulang selama ditahan, klik sekali cukup satu putaran penuh
+            if (g->cycle > 0 && t >= g->cycle) {
+                if (on && t - g->start >= 0.2) { g->fire = g->cycle + g->val / 1000; g->cycle += g->period; }
+                else if (!on) g->cycle = 0;
+            }
             double half = 0.5 / (g->val < 1 ? 1 : g->val);
             // jadwal berbasis waktu sebelumnya agar kecepatan rata-rata sesuai label
             double base = t - g->next > half ? t : g->next;
