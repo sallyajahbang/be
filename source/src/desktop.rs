@@ -70,6 +70,7 @@ pub struct Desktop {
     pub stats: Stats,
     pub now: u32,
     pub display: &'static str,
+    pub vsync: &'static str,
     anim: Option<(usize, Fx, u32)>,
     reset_term: bool,
     w: usize,
@@ -88,7 +89,7 @@ impl Desktop {
     pub fn new(mut shell: Shell, w: usize, h: usize) -> Desktop {
         for name in FOLDERS { let _ = shell.fs.create(shell.cwd, name, true); }
         let mut term = Term::new(SIZE[TERM].0.min(w) - 24);
-        term.print(b"SallyOS 0.7", PURPLE);
+        term.print(b"SallyOS 0.8", PURPLE);
         term.print(b"  type help\n", DIM);
         shell.prompt(&mut term);
         let files = Files::new(shell.fs, shell.cwd);
@@ -96,7 +97,7 @@ impl Desktop {
         let mut win = [closed; APPS];
         for a in 0..APPS { win[a].size = SIZE[a] }
         Desktop { term, shell, files, win, order: [FILES, TASKS, TERM], mouse: (w / 2, h / 2), buttons: 0,
-            drag: None, resize: None, shift: false, ctrl: false, menu: None, title_click: (APPS, 0), task_sel: TERM, stats: Stats::new(), now: 0, display: "",
+            drag: None, resize: None, shift: false, ctrl: false, menu: None, title_click: (APPS, 0), task_sel: TERM, stats: Stats::new(), now: 0, display: "", vsync: "",
             anim: None, reset_term: false, w, h }
     }
 
@@ -460,8 +461,7 @@ impl Desktop {
 
     fn draw_dock(&self, c: &mut Canvas, front: Option<usize>) {
         let panel = dock_panel(self.w, self.h);
-        c.shadow(panel, 22);
-        c.glass(panel, 22, CONTAINER, 120);
+        c.round(panel, 22, CONTAINER);
         for a in 0..APPS {
             let r = dock_slot(self.w, self.h, a);
             let active = front == Some(a);
@@ -476,8 +476,7 @@ impl Desktop {
 
     fn draw_menu(&self, c: &mut Canvas, m: &Menu) {
         let r = (m.x, m.y, MENU_W, m.n * ROW + 12);
-        c.shadow(r, 14);
-        c.glass(r, 14, HIGH, 170);
+        c.round(r, 14, HIGH);
         for (k, &item) in m.items[..m.n].iter().enumerate() {
             let (icon, label): (usize, &[u8]) = match item {
                 Item::File(Act::Open) => (icons::OPEN, b"Open"),
@@ -505,14 +504,10 @@ impl Desktop {
     fn draw_window(&self, c: &mut Canvas, app: usize, active: bool, r: Rect, full: bool) {
         let (x, y, w, h) = r;
         let radius = if full { 0 } else { RADIUS };
-        if radius > 0 {
-            c.shadow(r, radius);
-            // The focused window casts a deeper shadow.
-            if active { c.shadow(r, radius) }
-        }
-        c.glass(r, radius, CONTAINER, 184);
+        // Solid surfaces; the focused window is lighter than the others.
+        c.round(r, radius, if active { CONTAINER } else { LOW });
         c.set_clip((x, y, w, TITLE.min(h)));
-        c.veil(r, radius, if active { HIGHEST } else { HIGH }, if active { 150 } else { 90 });
+        c.round(r, radius, if active { HIGHEST } else { HIGH });
 
         c.set_clip(r);
         c.icon(x + 14, y + 10, 20, ICONS[app], if active { ACCENT } else { OUTLINE });

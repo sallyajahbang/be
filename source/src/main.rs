@@ -172,8 +172,13 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     }
     let mut canvas = None;
     let mut display = "";
+    let mut vsync = "off (no GPU driver)";
+    let mut flip = None;
     let mut ram_kb = 0;
     let mut safe_video = false;
+    let mut framebuffer = None;
+    // Whether the RAM the display driver may borrow is free.
+    let mut spare = false;
     ps2::calibrate();
     unsafe {
         let mut tag = info.add(8);
@@ -194,29 +199,44 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 let mut at = 16;
                 while at + entry <= size {
                     if read_unaligned(tag.add(at + 16) as *const u32) == 1 {
-                        ram_kb += (read_unaligned(tag.add(at + 8) as *const u64) >> 10) as u32;
+                        let base = read_unaligned(tag.add(at) as *const u64);
+                        let len = read_unaligned(tag.add(at + 8) as *const u64);
+                        ram_kb += (len >> 10) as u32;
+                        spare |= base <= gpu::SPARE_AT as u64 && base + len >= (gpu::SPARE_AT + gpu::SPARE) as u64;
                     }
                     at += entry;
                 }
             }
             if kind == 8 {
-                let addr = read_unaligned(tag.add(8) as *const u64);
-                let bpp = *tag.add(28) as usize;
-                if (bpp == 32 || bpp == 24) && addr < 0xffff_0000 {
-                    let pitch = read_unaligned(tag.add(16) as *const u32);
-                    let height = read_unaligned(tag.add(24) as *const u32);
-                    let width = read_unaligned(tag.add(20) as *const u32);
-                    let mut mode = gpu::Mode { fb: addr as u32, pitch, w: width, h: height, status: "firmware (safe video)" };
-                    if !safe_video && bpp == 32 { mode = gpu::native(mode) }
-                    display = mode.status;
-                    video::write_combine(mode.fb, mode.pitch * mode.h);
-                    canvas = Some(gfx::Canvas::new(mode.fb as usize as *mut u8, mode.pitch as usize, mode.w as usize, mode.h as usize, bpp));
-                }
+                framebuffer = Some(tag);
             }
             tag = tag.add((size + 7) & !7);
         }
+        // GRUB's information block must not be in the borrowed RAM.
+        let (from, to) = (info as u32, info as u32 + read_unaligned(info as *const u32));
+        spare &= to <= gpu::SPARE_AT || from >= gpu::SPARE_AT + gpu::SPARE;
+        // Set the display up only now that the whole memory map is known.
+        if let Some(tag) = framebuffer {
+            let addr = read_unaligned(tag.add(8) as *const u64);
+            let bpp = *tag.add(28) as usize;
+            if (bpp == 32 || bpp == 24) && addr < 0xffff_0000 {
+                let pitch = read_unaligned(tag.add(16) as *const u32);
+                let height = read_unaligned(tag.add(24) as *const u32);
+                let width = read_unaligned(tag.add(20) as *const u32);
+                let mut mode = gpu::Mode { fb: addr as u32, pitch, w: width, h: height, status: "firmware (safe video)", vsync: "off (no GPU driver)", flip: None };
+                if !safe_video && bpp == 32 { mode = gpu::native(mode, spare) }
+                display = mode.status;
+                vsync = mode.vsync;
+                // Cover the second buffer too when there is one.
+                let reach = mode.flip.as_ref().map_or(0, |f| f.surf[1] - f.surf[0]);
+                video::write_combine(mode.fb, reach + mode.pitch * mode.h);
+                flip = mode.flip;
+                canvas = Some(gfx::Canvas::new(mode.fb as usize as *mut u8, mode.pitch as usize, mode.w as usize, mode.h as usize, bpp));
+            }
+        }
     }
     let Some(mut c) = canvas else { halt() };
+    if let Some(f) = flip { c.use_flip(f) }
 
     let shell = shell::Shell::new(unsafe { &mut *addr_of_mut!(FS) });
     let mut d = desktop::Desktop::new(shell, c.w, c.h);
@@ -224,6 +244,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     d.stats.hw.ram_mb = (ram_kb + 512) / 1024;
     d.stats.hw.kernel_kb = (core::ptr::addr_of!(_end) as u32 - 0x100000) / 1024;
     d.display = display;
+    d.vsync = vsync;
     splash(&mut c);
     ps2::init_mouse();
     d.now = ps2::millis();
@@ -280,15 +301,16 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
             }
         }
         if mouse.idle(tsc()) && d.animating() { dirty = true }
-        if (dirty || moved) && mouse.idle(tsc()) {
+        // With vsync, wait (without blocking input) for the last frame to be shown.
+        if (dirty || moved) && mouse.idle(tsc()) && c.ready() {
+            let from = tsc();
+            if dirty { d.render(&mut c) }
+            c.set_pointer(d.mouse, d.cursor_kind());
+            c.present();
             if dirty {
-                let from = tsc();
-                d.render(&mut c);
-                c.present();
                 frames += 1;
                 spent += tsc() - from;
             }
-            c.cursor(d.mouse, d.cursor_kind());
             dirty = false;
             moved = false;
             busy += tsc() - t0;

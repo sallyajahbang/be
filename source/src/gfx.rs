@@ -1,4 +1,7 @@
-//! Back buffer drawing. Only rows that changed are copied to video memory.
+//! Back buffer drawing. Only what changed is copied to video memory, into the hidden
+//! buffer when the display can flip (vsync).
+use crate::gpu::Flip;
+use crate::ps2::millis;
 use core::ptr::{addr_of_mut, write_volatile};
 
 static FONT: &[u8] = include_bytes!("font.bin");
@@ -28,40 +31,9 @@ static mut SPRITE: [u32; SW * SH] = [0; SW * SH];
 static mut UNDER: [u32; SW * SH] = [0; SW * SH];
 // Wallpaper at half resolution, and two quarter resolution buffers for the blur.
 static mut WALL: [u32; MAXW * MAXH] = [0; MAXW * MAXH];
-const BW: usize = MAXW / 4 + 8;
-const BH: usize = MAXH / 4 + 8;
-static mut BLUR: [u32; BW * BH] = [0; BW * BH];
-static mut TEMP: [u32; BW * BH] = [0; BW * BH];
-static mut ROW: [u32; MAXW + 2] = [0; MAXW + 2];
-
-/// Per channel `a * (n - t) / n + b * t / n` for n = 16.
-fn lerp16(a: u32, b: u32, t: u32) -> u32 {
-    let m = |k: u32| (((a & k) * (16 - t) + (b & k) * t) >> 4) & k;
-    m(0xff00ff) | m(0x00ff00)
-}
-
 fn mix256(fg: u32, bg: u32, a: u32) -> u32 {
     let m = |k: u32| (((fg & k) * a + (bg & k) * (256 - a)) >> 8) & k;
     m(0xff00ff) | m(0x00ff00)
-}
-
-/// One box blur pass of radius 2 along `len` pixels spaced `step` apart.
-fn box_blur(src: &[u32], dst: &mut [u32], start: usize, step: usize, len: usize) {
-    let at = |i: isize| src[start + i.clamp(0, len as isize - 1) as usize * step];
-    let (mut rb, mut g) = (0, 0);
-    for k in -2..=2 {
-        rb += at(k) & 0xff00ff;
-        g += at(k) & 0x00ff00;
-    }
-    for i in 0..len as isize {
-        // x * 13108 >> 16 divides by 5; red and blue share a word.
-        let r = (rb >> 16) * 13108 >> 16;
-        let b = (rb & 0xffff) * 13108 >> 16;
-        dst[start + i as usize * step] = (r << 16) | ((((g >> 8) * 13108) >> 16) << 8) | b;
-        let (add, drop) = (at(i + 3), at(i - 2));
-        rb = rb + (add & 0xff00ff) - (drop & 0xff00ff);
-        g = g + (add & 0x00ff00) - (drop & 0x00ff00);
-    }
 }
 
 /// Soft colour blobs and two waves on deep navy.
@@ -139,6 +111,10 @@ pub struct Canvas {
     back: &'static mut [u32; MAXW * MAXH],
     front: &'static mut [u32; MAXW * MAXH],
     pointer: (usize, usize),
+    kind: u8,
+    flip: Option<Flip>,
+    /// Columns that changed in each row of the previous frame: the hidden buffer lacks them.
+    prev: [(u16, u16); MAXH],
     painted: bool,
     /// Drawing is limited to x0, y0, x1, y1.
     bounds: (usize, usize, usize, usize),
@@ -151,7 +127,7 @@ impl Canvas {
             core::ptr::write_bytes(fb, 0, pitch * height);
             let (w, h) = (width.min(MAXW), height.min(MAXH));
             Canvas { fb, pitch, bytes: bpp / 8, w, h,
-                back: &mut *addr_of_mut!(BACK), front: &mut *addr_of_mut!(FRONT), pointer: (0, 0), painted: false, bounds: (0, 0, w, h) }
+                back: &mut *addr_of_mut!(BACK), front: &mut *addr_of_mut!(FRONT), pointer: (0, 0), kind: 0, flip: None, prev: [(0, 0); MAXH], painted: false, bounds: (0, 0, w, h) }
         }
     }
 
@@ -207,65 +183,6 @@ impl Canvas {
         self.back[..len].copy_from_slice(&wall[..len]);
     }
 
-    /// Frosted glass: blurs what is behind the rounded rectangle, then covers it with `tint` at `a` / 256.
-    pub fn glass(&mut self, r: Rect, radius: usize, tint: u32, a: u32) {
-        let (x, y, w, h) = r;
-        let (bx0, by0, bx1, by1) = self.bounds;
-        let (x0, y0, x1, y1) = (x.max(bx0), y.max(by0), (x + w).min(bx1), (y + h).min(by1));
-        if x0 >= x1 || y0 >= y1 { return }
-        let blur = unsafe { &mut *addr_of_mut!(BLUR) };
-        let temp = unsafe { &mut *addr_of_mut!(TEMP) };
-        // Shrink the area (plus a margin) to a quarter.
-        let (sx, sy) = (x0.saturating_sub(8), y0.saturating_sub(8));
-        let sw = (((x1 + 8).min(self.w) - sx) / 4 + 2).min(BW);
-        let sh = (((y1 + 8).min(self.h) - sy) / 4 + 2).min(BH);
-        for j in 0..sh {
-            let a_row = (sy + j * 4).min(self.h - 1) * self.w;
-            let b_row = (sy + j * 4 + 2).min(self.h - 1) * self.w;
-            for i in 0..sw {
-                let (l, m) = ((sx + i * 4).min(self.w - 1), (sx + i * 4 + 2).min(self.w - 1));
-                let top = lerp16(self.back[a_row + l], self.back[a_row + m], 8);
-                let bottom = lerp16(self.back[b_row + l], self.back[b_row + m], 8);
-                blur[j * BW + i] = lerp16(top, bottom, 8);
-            }
-        }
-        for _ in 0..2 {
-            for j in 0..sh { box_blur(blur, temp, j * BW, 1, sw) }
-            for i in 0..sw { box_blur(temp, blur, i, BW, sh) }
-        }
-        let k = radius.min(w / 2).min(h / 2);
-        let mut line = [0u32; BW];
-        let row = unsafe { &mut *addr_of_mut!(ROW) };
-        for py in y0..y1 {
-            // The blur is smooth enough that rows and pixels can be filled in pairs.
-            if py == y0 || (py - y0) & 1 == 0 {
-                // Bilinear: blend two blurred rows first, then along the row.
-                let v = (py - sy).saturating_sub(2);
-                let (j, fy) = ((v / 4).min(sh - 2), (v % 4) as u32 * 4);
-                for i in 0..sw { line[i] = mix256(tint, lerp16(blur[j * BW + i], blur[(j + 1) * BW + i], fy), a) }
-                let mut px = x0;
-                while px < x1 {
-                    let u = (px - sx).saturating_sub(2);
-                    let i = (u / 4).min(sw - 2);
-                    let c = lerp16(line[i], line[i + 1], (u % 4) as u32 * 4);
-                    row[px] = c;
-                    row[px + 1] = c;
-                    px += 2;
-                }
-            }
-            let dy = (py - y).min(y + h - 1 - py);
-            let at = py * self.w;
-            let (left, right) = if dy < k { ((x + k).clamp(x0, x1), (x + w - k).clamp(x0, x1)) } else { (x0, x1) };
-            if left < right { self.back[at + left..at + right].copy_from_slice(&row[left..right]) }
-            if dy < k {
-                for px in (x0..left).chain(right.max(left)..x1) {
-                    let dx = (px - x).min(x + w - 1 - px);
-                    self.back[at + px] = mix256(row[px], self.back[at + px], coverage(dx.min(k - 1), dy, k));
-                }
-            }
-        }
-    }
-
     /// Translucent rounded rectangle.
     pub fn veil(&mut self, r: Rect, radius: usize, c: u32, a: u32) {
         let (x, y, w, h) = r;
@@ -309,35 +226,6 @@ impl Canvas {
                 self.blend(x + w - 1 - dx, y + dy, c, a);
                 self.blend(x + dx, y + h - 1 - dy, c, a);
                 self.blend(x + w - 1 - dx, y + h - 1 - dy, c, a);
-            }
-        }
-    }
-
-    /// Soft drop shadow around (not under) a rounded window.
-    pub fn shadow(&mut self, r: Rect, radius: usize) {
-        const SPREAD: i32 = 14;
-        let (x, y, w, h) = (r.0 as i32, r.1 as i32, r.2 as i32, r.3 as i32);
-        let k = (radius as i32).min(w / 2).min(h / 2);
-        // How far outside the rounded rectangle a point is.
-        let outside = |px: i32, py: i32, top: i32| {
-            let dx = (x + k - px).max(px - (x + w - 1 - k)).max(0);
-            let dy = (top + k - py).max(py - (top + h - 1 - k)).max(0);
-            ((dx * dx + dy * dy) as u32).isqrt() as i32 - k
-        };
-        for py in (y - SPREAD).max(0)..(y + h + SPREAD + 4).min(self.h as i32) {
-            // Rows through the middle only need the two sides.
-            let middle = py >= y + k + 4 && py < y + h - k;
-            let spans = if middle { [(x - SPREAD, x), (x + w, x + w + SPREAD)] } else { [(x - SPREAD, x + w + SPREAD), (0, 0)] };
-            for (from, to) in spans {
-                for px in from.max(0)..to.min(self.w as i32) {
-                    if outside(px, py, y) <= 0 { continue }
-                    // The shadow itself sits 4 pixels lower.
-                    let d = outside(px, py, y + 4).max(0);
-                    if d < SPREAD {
-                        let a = ((SPREAD - d) * (SPREAD - d) * 64 / (SPREAD * SPREAD)) as u32;
-                        self.blend(px as usize, py as usize, 0, a);
-                    }
-                }
             }
         }
     }
@@ -414,37 +302,89 @@ impl Canvas {
         x
     }
 
-    fn show(&mut self, i: usize, x: usize, y: usize, c: u32) {
-        if c == self.front[i] { return }
-        self.front[i] = c;
-        unsafe {
-            let p = self.fb.add(y * self.pitch + x * self.bytes);
-            if self.bytes == 4 {
-                write_volatile(p as *mut u32, c);
-            } else {
-                for k in 0..3 { write_volatile(p.add(k), (c >> (8 * k)) as u8) }
-            }
+    /// Flips between two buffers from now on. Both must be black.
+    pub fn use_flip(&mut self, flip: Flip) { self.flip = Some(flip) }
+
+    /// True when a new frame can be drawn, that is, no flip is still waiting for vblank.
+    pub fn ready(&mut self) -> bool {
+        let Some(f) = self.flip.as_mut() else { return true };
+        if f.done() { return true }
+        if millis().wrapping_sub(f.since) <= 100 { return false }
+        // The flip never happened: stay on the first buffer and redraw all of it.
+        f.show(0);
+        self.flip = None;
+        self.front.fill(0xff00_0000);
+        true
+    }
+
+    /// Where the pointer is drawn from the next frame on.
+    /// `kind` 0 is the arrow; 1 to 4 are resize arrows: horizontal, vertical, `\\` and `/`.
+    pub fn set_pointer(&mut self, at: (usize, usize), kind: u8) {
+        self.pointer = at;
+        self.kind = kind;
+    }
+
+    /// Shows the back buffer with the pointer on top.
+    pub fn present(&mut self) {
+        while !self.ready() { core::hint::spin_loop() }
+        // Draw the pointer into the back buffer, and take it out again afterwards.
+        let (x0, y0) = (self.pointer.0.saturating_sub(10), self.pointer.1.saturating_sub(10));
+        let (x1, y1) = ((self.pointer.0 + 14).min(self.w), (self.pointer.1 + 18).min(self.h));
+        let mut under = [0u32; 24 * 28];
+        for y in y0..y1 {
+            under[(y - y0) * 24..][..x1 - x0].copy_from_slice(&self.back[y * self.w + x0..y * self.w + x1]);
+        }
+        self.draw_pointer();
+        self.copy_out();
+        for y in y0..y1 {
+            self.back[y * self.w + x0..y * self.w + x1].copy_from_slice(&under[(y - y0) * 24..][..x1 - x0]);
         }
     }
 
-    pub fn present(&mut self) {
+    fn copy_out(&mut self) {
+        let mut changed = [(0u16, 0u16); MAXH];
+        let mut any = false;
         for y in 0..self.h {
             let r = y * self.w..(y + 1) * self.w;
-            if self.back[r.clone()] == self.front[r.clone()] { continue }
-            for (x, i) in r.enumerate() { self.show(i, x, y, self.back[i]) }
+            let (new, old) = (&self.back[r.clone()], &self.front[r]);
+            if new == old { continue }
+            let lo = new.iter().zip(old).position(|(a, b)| a != b).unwrap_or(0);
+            let hi = new.iter().zip(old).rposition(|(a, b)| a != b).unwrap_or(0) + 1;
+            changed[y] = (lo as u16, hi as u16);
+            any = true;
         }
+        if !any { return }
+        let target = match &self.flip { Some(f) => f.buf[1 - f.shown], None => self.fb };
+        for y in 0..self.h {
+            let (mut lo, mut hi) = changed[y];
+            // The hidden buffer is two frames old, so it also needs the last changes.
+            if self.flip.is_some() {
+                let (a, b) = self.prev[y];
+                if a < b { (lo, hi) = if lo < hi { (lo.min(a), hi.max(b)) } else { (a, b) } }
+            }
+            for x in lo as usize..hi as usize {
+                let c = self.back[y * self.w + x];
+                unsafe {
+                    let p = target.add(y * self.pitch + x * self.bytes);
+                    if self.bytes == 4 {
+                        write_volatile(p as *mut u32, c);
+                    } else {
+                        for k in 0..3 { write_volatile(p.add(k), (c >> (8 * k)) as u8) }
+                    }
+                }
+            }
+            let (lo, hi) = (changed[y].0 as usize, changed[y].1 as usize);
+            let r = y * self.w + lo..y * self.w + hi;
+            self.front[r.clone()].copy_from_slice(&self.back[r]);
+        }
+        self.prev = changed;
+        // Push write-combined pixels out before the flip.
+        unsafe { core::arch::x86::_mm_sfence() }
+        if let Some(f) = self.flip.as_mut() { f.show(1 - f.shown) }
     }
 
-    /// Draws the pointer straight to the screen, so moving it never redraws the desktop.
-    /// `kind` 0 is the arrow; 1 to 4 are resize arrows: horizontal, vertical, `\\` and `/`.
-    pub fn cursor(&mut self, at: (usize, usize), kind: u8) {
-        let old = core::mem::replace(&mut self.pointer, at);
-        for y in old.1.saturating_sub(10)..(old.1 + 18).min(self.h) {
-            for x in old.0.saturating_sub(10)..(old.0 + 14).min(self.w) {
-                let i = y * self.w + x;
-                self.show(i, x, y, self.back[i]);
-            }
-        }
+    fn draw_pointer(&mut self) {
+        let (at, kind) = (self.pointer, self.kind);
         if kind == 0 {
             for row in 0..16 {
                 let len = if row < 12 { row + 1 } else { 16 - row };
@@ -469,13 +409,10 @@ impl Canvas {
                 }
             }
         }
-        // Push write-combined pixels out to the display now.
-        unsafe { core::arch::x86::_mm_sfence() }
     }
 
     fn dot(&mut self, x: isize, y: isize, c: u32) {
         if x < 0 || y < 0 || x as usize >= self.w || y as usize >= self.h { return }
-        let (x, y) = (x as usize, y as usize);
-        self.show(y * self.w + x, x, y, c);
+        self.back[y as usize * self.w + x as usize] = c;
     }
 }

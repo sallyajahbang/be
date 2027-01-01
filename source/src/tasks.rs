@@ -121,15 +121,15 @@ pub fn draw(d: &Desktop, c: &mut Canvas, r: Rect) {
         Text::new().s(b"PCI ID  ").hex4(s.hw.gpu.0).s(b":").hex4(s.hw.gpu.1),
         Text::new().s(b"Screen  ").n(c.w as u32).s(b" x ").n(c.h as u32).s(b", ").n((c.w * c.h * 4 / 1024) as u32).s(b" KB"),
         Text::new().s(b"Mode  ").s(d.display.as_bytes()),
-        Text::new().s(b"Usage %: needs a GPU driver"),
+        Text::new().s(b"VSync  ").s(d.vsync.as_bytes()),
         Text::new().s(b"Frame  ").n(s.frame_us / 1000).s(b".").n(s.frame_us / 100 % 10).s(b" ms, ").n(s.fps).s(b" fps"),
     ];
     for (k, l) in lines.iter().enumerate() {
-        if fits(gpu, 32 + k * 19, LH) { c.text(gpu.0 + 12, gpu.1 + 32 + k * 19, end, l.get(), if k == 3 { OUTLINE } else { ON_VARIANT }); }
+        if fits(gpu, 32 + k * 19, LH) { c.text(gpu.0 + 12, gpu.1 + 32 + k * 19, end, l.get(), ON_VARIANT); }
     }
     if fits(gpu, 132, 24) { graph(c, (gpu.0 + 12, gpu.1 + 132, gpu.2 - 24, gpu.3 - 142), &s.frame_log) }
 
-    title(c, sys, icons::INFO, b"System", b"SallyOS 0.7");
+    title(c, sys, icons::INFO, b"System", b"SallyOS 0.8");
     let fs = &*d.shell.fs;
     let nodes = fs.n.iter().filter(|n| n.used).count() as u32;
     let bytes: u32 = fs.n.iter().filter(|n| n.used && !n.dir).map(|n| n.len as u32).sum();

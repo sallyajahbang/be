@@ -1,3 +1,15 @@
+# SallyOS 0.8
+
+- Blur dan shadow dihapus; window, taskbar, dan menu sekarang solid.
+- Driver display Intel HD Graphics (Ivy Bridge, misalnya ASUS X200CA): resolusi native
+  dan vsync lewat page flipping dua buffer.
+- Task Manager menampilkan status vsync, atau alasan kalau tidak aktif.
+
+## Batasan
+- Driver hanya untuk tampilan: tidak ada akselerasi 3D atau video.
+- Tanpa driver Intel (atau mode "safe video"), vsync tidak aktif.
+- Layar sentuh belum didukung.
+
 # SallyOS 0.7
 
 - Warna baru bernuansa laut ala Sameko Saba: biru, cyan, dan aksen pirang.
