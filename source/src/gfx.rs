@@ -20,6 +20,13 @@ pub const PALETTE: [u32; 9] = [0xd8dee9, 0x6b7385, 0x98c379, 0xe06c75, 0xe5c07b,
 
 static mut BACK: [u32; MAXW * MAXH] = [0; MAXW * MAXH];
 static mut FRONT: [u32; MAXW * MAXH] = [0; MAXW * MAXH];
+// Off-screen copies used by window animations.
+const SW: usize = 800;
+const SH: usize = 520;
+static mut SPRITE: [u32; SW * SH] = [0; SW * SH];
+static mut UNDER: [u32; SW * SH] = [0; SW * SH];
+
+pub type Rect = (usize, usize, usize, usize);
 
 pub fn glyph(c: u8) -> &'static [u8] {
     let i = if (32..=127).contains(&c) { c - 32 } else { b'?' - 32 } as usize;
@@ -37,6 +44,8 @@ pub struct Canvas {
 impl Canvas {
     pub unsafe fn new(fb: *mut u8, pitch: usize, width: usize, height: usize, bpp: usize) -> Canvas {
         unsafe {
+            // A new mode may expose old video memory, so start from black.
+            core::ptr::write_bytes(fb, 0, pitch * height);
             Canvas { fb, pitch, bytes: bpp / 8, w: width.min(MAXW), h: height.min(MAXH),
                 back: &mut *addr_of_mut!(BACK), front: &mut *addr_of_mut!(FRONT), pointer: (0, 0) }
         }
@@ -47,6 +56,43 @@ impl Canvas {
         if x >= x1 { return }
         for row in y..(y + h).min(self.h) {
             self.back[row * self.w + x..row * self.w + x1].fill(c);
+        }
+    }
+
+    fn clip(&self, r: Rect) -> Rect {
+        let (x, y) = (r.0.min(self.w), r.1.min(self.h));
+        (x, y, r.2.min(SW).min(self.w - x), r.3.min(SH).min(self.h - y))
+    }
+
+    fn copy(&mut self, r: Rect, buf: *mut [u32; SW * SH], save: bool) {
+        let (x, y, w, h) = self.clip(r);
+        let buf = unsafe { &mut *buf };
+        for row in 0..h {
+            let screen = &mut self.back[(y + row) * self.w + x..][..w];
+            let kept = &mut buf[row * SW..][..w];
+            if save { kept.copy_from_slice(screen) } else { screen.copy_from_slice(kept) }
+        }
+    }
+
+    /// Call before drawing something that will be animated at `r`.
+    pub fn begin_layer(&mut self, r: Rect) { self.copy(r, addr_of_mut!(UNDER), true) }
+
+    /// Lifts the drawn layer off the screen, then puts it back scaled into `to` with `alpha` 0..=256.
+    pub fn end_layer(&mut self, r: Rect, to: Rect, alpha: u32) {
+        self.copy(r, addr_of_mut!(SPRITE), true);
+        self.copy(r, addr_of_mut!(UNDER), false);
+        let (_, _, sw, sh) = self.clip(r);
+        let (x, y, w, h) = to;
+        if w == 0 || h == 0 || sw == 0 || sh == 0 { return }
+        let sprite = unsafe { &*addr_of_mut!(SPRITE) };
+        let mix = |s: u32, d: u32, m: u32| (((s & m) * alpha + (d & m) * (256 - alpha)) >> 8) & m;
+        for dy in 0..h.min(self.h.saturating_sub(y)) {
+            let src = (dy * sh / h) * SW;
+            for dx in 0..w.min(self.w.saturating_sub(x)) {
+                let s = sprite[src + dx * sw / w];
+                let d = &mut self.back[(y + dy) * self.w + x + dx];
+                *d = mix(s, *d, 0xff00ff) | mix(s, *d, 0x00ff00);
+            }
         }
     }
 

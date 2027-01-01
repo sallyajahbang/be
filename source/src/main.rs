@@ -11,6 +11,7 @@ mod term;
 mod ps2;
 mod desktop;
 mod video;
+mod gpu;
 
 // Multiboot2 header + entry point. GRUB enters in 32-bit mode (BIOS or EFI).
 global_asm!(
@@ -135,13 +136,36 @@ fn tsc() -> u64 {
 
 extern "C" { static _end: u8; }
 
+/// Boot animation: the name zooms and fades in while a bar fills.
+fn splash(c: &mut gfx::Canvas) {
+    let start = ps2::millis();
+    loop {
+        let ms = ps2::millis().wrapping_sub(start);
+        let t = (ms * 256 / 700).min(256);
+        let ease = (256 - (256 - t) * (256 - t) / 256) as usize;
+        c.rect(0, 0, c.w, c.h, 0x11111a);
+        c.begin_layer((0, 0, 72, 22));
+        c.rect(0, 0, 72, 22, 0x11111a);
+        c.text(4, 0, 72, b"SallyOS", 0xc678dd);
+        let (w, h) = (144 + ease * 144 / 256, 44 + ease * 44 / 256);
+        c.end_layer((0, 0, 72, 22), ((c.w - w) / 2, c.h / 2 - h, w, h), ease as u32);
+        c.rect(c.w / 2 - 100, c.h / 2 + 30, 200, 4, 0x2a2e42);
+        c.rect(c.w / 2 - 100, c.h / 2 + 30, (ms as usize / 8).min(200), 4, 0x7aa2f7);
+        c.present();
+        if ms >= 1700 { return }
+    }
+}
+
 #[no_mangle]
 extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     if magic != 0x36d76289 {
         halt();
     }
     let mut canvas = None;
+    let mut display = "";
     let mut ram_kb = 0;
+    let mut safe_video = false;
+    ps2::calibrate();
     unsafe {
         let mut tag = info.add(8);
         loop {
@@ -149,6 +173,11 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
             let size = read_unaligned(tag.add(4) as *const u32) as usize;
             if kind == 0 {
                 break;
+            }
+            // Kernel command line: "nogpu" keeps the firmware's video mode.
+            if kind == 1 && size > 8 {
+                let text = core::slice::from_raw_parts(tag.add(8), size - 8);
+                safe_video = text.windows(5).any(|w| w == b"nogpu");
             }
             // Memory map: add up every usable region.
             if kind == 6 {
@@ -167,14 +196,12 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 if (bpp == 32 || bpp == 24) && addr < 0xffff_0000 {
                     let pitch = read_unaligned(tag.add(16) as *const u32);
                     let height = read_unaligned(tag.add(24) as *const u32);
-                    video::write_combine(addr as u32, pitch * height);
-                    canvas = Some(gfx::Canvas::new(
-                        addr as usize as *mut u8,
-                        read_unaligned(tag.add(16) as *const u32) as usize,
-                        read_unaligned(tag.add(20) as *const u32) as usize,
-                        read_unaligned(tag.add(24) as *const u32) as usize,
-                        bpp,
-                    ));
+                    let width = read_unaligned(tag.add(20) as *const u32);
+                    let mut mode = gpu::Mode { fb: addr as u32, pitch, w: width, h: height, status: "firmware (safe video)" };
+                    if !safe_video && bpp == 32 { mode = gpu::native(mode) }
+                    display = mode.status;
+                    video::write_combine(mode.fb, mode.pitch * mode.h);
+                    canvas = Some(gfx::Canvas::new(mode.fb as usize as *mut u8, mode.pitch as usize, mode.w as usize, mode.h as usize, bpp));
                 }
             }
             tag = tag.add((size + 7) & !7);
@@ -186,7 +213,12 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     let mut d = desktop::Desktop::new(shell, c.w, c.h);
     d.stats.ram_mb = (ram_kb + 512) / 1024;
     d.stats.kernel_kb = (core::ptr::addr_of!(_end) as u32 - 0x100000) / 1024;
+    d.display = display;
+    splash(&mut c);
     ps2::init_mouse();
+    d.now = ps2::millis();
+    // Open the Terminal with its animation.
+    d.intro();
 
     let mut kbd = Kbd::default();
     let mut mouse = ps2::Mouse::default();
@@ -195,6 +227,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     d.stats.time = ps2::time();
     loop {
         let t0 = tsc();
+        d.now = ps2::millis();
         for _ in 0..64 {
             let status = unsafe { inb(0x64) };
             if status & 1 == 0 { break }
@@ -224,6 +257,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 dirty = true;
             }
         }
+        if mouse.idle(tsc()) && d.animating() { dirty = true }
         if (dirty || moved) && mouse.idle(tsc()) {
             if dirty {
                 d.render(&mut c);

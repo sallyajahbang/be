@@ -8,10 +8,15 @@ const TERM: usize = 0;
 const FILES: usize = 1;
 const TASKS: usize = 2;
 const NAMES: [&[u8]; 3] = [b"Terminal", b"Files", b"Task Manager"];
-const SIZE: [(usize, usize); 3] = [(760, ROWS * LH + 44), (660, 420), (440, 272)];
+const SIZE: [(usize, usize); 3] = [(760, ROWS * LH + 44), (660, 420), (440, 296)];
 const TOOLS: [&[u8]; 8] = [b"Up", b"New Folder", b"New File", b"Copy", b"Cut", b"Paste", b"Rename", b"Delete"];
 const TITLE: usize = 28;
 const BAR: usize = 38;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Fx { Open, Close, Switch }
+
+fn lerp(a: usize, b: usize, t: u32) -> usize { (a as isize + (b as isize - a as isize) * t as isize / 256) as usize }
 
 struct Num { b: [u8; 12], at: usize }
 fn num(mut v: u32) -> Num {
@@ -51,6 +56,10 @@ pub struct Desktop {
     drag: Option<(usize, usize, usize)>,
     task_sel: usize,
     pub stats: Stats,
+    pub now: u32,
+    pub display: &'static str,
+    anim: Option<(usize, Fx, u32)>,
+    reset_term: bool,
     w: usize,
     h: usize,
 }
@@ -73,35 +82,60 @@ fn hit(p: (usize, usize), x: usize, y: usize, w: usize, h: usize) -> bool {
 impl Desktop {
     pub fn new(mut shell: Shell, w: usize, h: usize) -> Desktop {
         let mut term = Term::new(SIZE[TERM].0.min(w) - 16);
-        term.print(b"SallyOS 0.4.1", PURPLE);
+        term.print(b"SallyOS 0.5", PURPLE);
         term.print(b"  type help\n", DIM);
         shell.prompt(&mut term);
         let files = Files { dir: shell.cwd, sel: None, top: 0, view: None, clip: None, rename: None, msg: "", last_click: (0, 0) };
         Desktop { term, shell, files, open: [true, false, false], order: [FILES, TASKS, TERM],
             pos: [(40, 40), (240, 120), (500, 200)], mouse: (w / 2, h / 2), down: false, drag: None,
-            task_sel: TERM, stats: Stats::default(), w, h }
+            task_sel: TERM, stats: Stats::default(), now: 0, display: "", anim: None, reset_term: false, w, h }
     }
 
     fn front(&self) -> Option<usize> { self.order.iter().rev().copied().find(|&a| self.open[a]) }
 
+    pub fn intro(&mut self) { self.anim = Some((TERM, Fx::Open, self.now)) }
+
+    /// True while frames are still needed, including the final one.
+    pub fn animating(&mut self) -> bool {
+        let Some((_, fx, start)) = self.anim else { return false };
+        if self.now.wrapping_sub(start) >= duration(fx) { self.anim = None }
+        true
+    }
+
     fn raise(&mut self, app: usize) {
+        if !self.open[app] {
+            self.anim = Some((app, Fx::Open, self.now));
+        } else if self.front() != Some(app) {
+            self.anim = Some((app, Fx::Switch, self.now));
+        }
+        if app == TERM && core::mem::take(&mut self.reset_term) {
+            self.term.clear();
+            self.shell.prompt(&mut self.term);
+        }
         self.open[app] = true;
         let at = self.order.iter().position(|&a| a == app).unwrap_or(0);
         self.order[at..].rotate_left(1);
     }
 
-    fn close(&mut self, app: usize) {
+    fn hide(&mut self, app: usize) {
+        if !self.open[app] { return }
         self.open[app] = false;
-        if app == TERM {
-            self.term.clear();
-            self.shell.prompt(&mut self.term);
-        }
+        self.anim = Some((app, Fx::Close, self.now));
+    }
+
+    fn close(&mut self, app: usize) {
+        if app == TERM && self.open[app] { self.reset_term = true }
+        self.hide(app);
     }
 
     pub fn key(&mut self, k: Key) {
         match k {
             Key::F(n) => return self.raise(n as usize),
-            Key::Switch => { let a = self.order[0]; if self.open.iter().any(|&o| o) { self.order.rotate_left(1); if !self.open[a] { self.key(Key::Switch) } } return }
+            Key::Switch => {
+                // Bring the bottom-most open window to the front.
+                if let Some(a) = self.order.iter().copied().find(|&a| self.open[a]) { self.raise(a) }
+                return
+            }
             Key::CloseWindow => { if let Some(a) = self.front() { self.close(a) } return }
             _ => {}
         }
@@ -245,7 +279,7 @@ impl Desktop {
         if m.1 >= self.h - BAR {
             let a = m.0.saturating_sub(8) / 140;
             if a < 3 {
-                if self.front() == Some(a) { self.open[a] = false } else { self.raise(a) }
+                if self.front() == Some(a) { self.hide(a) } else { self.raise(a) }
             }
             return;
         }
@@ -303,19 +337,25 @@ impl Desktop {
             c.rect(0, y, c.w, 1, 0x1a1b2e + t * 0x010001);
         }
         let front = self.front();
+        let moving = self.anim.map(|a| a.0);
         for app in self.order {
-            if !self.open[app] { continue }
+            if self.open[app] && moving != Some(app) { self.draw_window(c, app, front == Some(app)) }
+        }
+        if let Some((app, fx, start)) = self.anim {
+            let t = (self.now.wrapping_sub(start) * 256 / duration(fx)).min(256);
+            let t = 256 - (256 - t) * (256 - t) / 256; // ease out
             let ((x, y), (w, h)) = (self.pos[app], SIZE[app]);
-            c.rect(x, y, w, h, 0x3b4261);
-            c.rect(x + 1, y + 1, w - 2, h - 2, 0x16161e);
-            c.rect(x + 1, y + 1, w - 2, TITLE - 1, if front == Some(app) { 0x2f3552 } else { 0x202233 });
-            c.text(x + 10, y + 4, x + w - 32, NAMES[app], 0xe0e4f0);
-            c.rect(x + w - 24, y + 7, 14, 14, 0xe06c75);
-            match app {
-                TERM => self.term.render(c, x + 8, y + TITLE + 8),
-                FILES => self.draw_files(c, x, y + TITLE, w, h - TITLE),
-                _ => self.draw_tasks(c, x, y + TITLE, w, h - TITLE),
-            }
+            let from: Rect = match fx {
+                Fx::Switch => (x + w / 40, y + h / 40, w - w / 20, h - h / 20),
+                _ => (8 + app * 140, c.h - BAR + 5, 132, BAR - 10),
+            };
+            // `amount` runs from 0 (at `from`) to 256 (the full window).
+            let amount = if fx == Fx::Close { 256 - t } else { t };
+            let to = (lerp(from.0, x, amount), lerp(from.1, y, amount), lerp(from.2, w, amount), lerp(from.3, h, amount));
+            let alpha = if fx == Fx::Switch { 160 + amount * 96 / 256 } else { amount };
+            c.begin_layer((x, y, w, h));
+            self.draw_window(c, app, front == Some(app));
+            c.end_layer((x, y, w, h), to, alpha);
         }
         // Taskbar
         let top = c.h - BAR;
@@ -329,6 +369,20 @@ impl Desktop {
         let (h, m, _) = self.stats.time;
         let clock = [b'0' + h / 10, b'0' + h % 10, b':', b'0' + m / 10, b'0' + m % 10];
         c.text(c.w - 60, top + 8, c.w, &clock, 0xd8dee9);
+    }
+
+    fn draw_window(&self, c: &mut Canvas, app: usize, active: bool) {
+        let ((x, y), (w, h)) = (self.pos[app], SIZE[app]);
+        c.rect(x, y, w, h, 0x3b4261);
+        c.rect(x + 1, y + 1, w - 2, h - 2, 0x16161e);
+        c.rect(x + 1, y + 1, w - 2, TITLE - 1, if active { 0x2f3552 } else { 0x202233 });
+        c.text(x + 10, y + 4, x + w - 32, NAMES[app], 0xe0e4f0);
+        c.rect(x + w - 24, y + 7, 14, 14, 0xe06c75);
+        match app {
+            TERM => self.term.render(c, x + 8, y + TITLE + 8),
+            FILES => self.draw_files(c, x, y + TITLE, w, h - TITLE),
+            _ => self.draw_tasks(c, x, y + TITLE, w, h - TITLE),
+        }
     }
 
     fn draw_files(&self, c: &mut Canvas, x: usize, y: usize, w: usize, h: usize) {
@@ -403,6 +457,7 @@ impl Desktop {
             let nx = c.text(x + 180, ly, end, num(*v).s(), 0xd8dee9);
             c.text(nx, ly, end, unit, 0xd8dee9);
         }
+        c.text(x + 12, y + h - 58, end, self.display.as_bytes(), 0x9aa3b8);
         let px = c.text(x + 260, y + h - 31, end, num(c.w as u32).s(), 0x6b7385);
         let px = c.text(px, y + h - 31, end, b" x ", 0x6b7385);
         c.text(px, y + h - 31, end, num(c.h as u32).s(), 0x6b7385);
@@ -413,4 +468,8 @@ impl Desktop {
 
 fn button_width(label: &[u8]) -> usize {
     label.iter().map(|&b| glyph(b)[0] as usize).sum::<usize>() + 16
+}
+
+fn duration(fx: Fx) -> u32 {
+    match fx { Fx::Open => 220, Fx::Close => 170, Fx::Switch => 140 }
 }

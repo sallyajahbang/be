@@ -34,6 +34,15 @@ menuentry "SallyOS" {
     multiboot2 $2
     boot
 }
+menuentry "SallyOS (safe video)" {
+    insmod part_gpt
+    insmod part_msdos
+    insmod ext2
+    insmod all_video
+    search --no-floppy --fs-uuid --set=root $1
+    multiboot2 $2 nogpu
+    boot
+}
 MENU
 EOF
   chmod +x /etc/grub.d/41_sallyos

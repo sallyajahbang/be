@@ -102,3 +102,42 @@ pub fn time() -> (u8, u8, u8) {
     let conv = |v: u8| if bin { v } else { (v >> 4) * 10 + (v & 15) };
     (conv(cmos(4) & 0x7f), conv(cmos(2)), conv(cmos(0)))
 }
+
+pub unsafe fn inl(port: u16) -> u32 {
+    let v: u32;
+    unsafe { asm!("in eax, dx", out("eax") v, in("dx") port) };
+    v
+}
+
+pub unsafe fn outl(port: u16, v: u32) {
+    unsafe { asm!("out dx, eax", in("dx") port, in("eax") v) };
+}
+
+fn tsc() -> u64 { unsafe { core::arch::x86::_rdtsc() } }
+
+static mut PER_MS: u64 = 1_800_000;
+
+/// Measures the CPU timestamp rate against a 50 ms one-shot of PIT channel 2.
+pub fn calibrate() {
+    unsafe {
+        outb(0x61, (inb(0x61) & !2) | 1);
+        outb(0x43, 0xb0);
+        outb(0x42, (59659u16 & 0xff) as u8);
+        outb(0x42, (59659u16 >> 8) as u8);
+        let start = tsc();
+        for _ in 0..1_000_000 {
+            if inb(0x61) & 0x20 != 0 {
+                let per = (tsc() - start) / 50;
+                if per > 100_000 { PER_MS = per }
+                return;
+            }
+        }
+    }
+}
+
+pub fn millis() -> u32 { (tsc() / unsafe { PER_MS }) as u32 }
+
+pub fn delay_ms(ms: u32) {
+    let start = millis();
+    while millis().wrapping_sub(start) < ms { core::hint::spin_loop() }
+}
