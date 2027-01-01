@@ -16,6 +16,12 @@ pub const APPS: usize = 3;
 const NAMES: [&[u8]; APPS] = [b"Terminal", b"Files", b"Task Manager"];
 const ICONS: [usize; APPS] = [icons::TERMINAL, icons::FILES, icons::TASKS];
 const SIZE: [(usize, usize); APPS] = [(760, 500), (740, 480), (720, 542)];
+const MIN: [(usize, usize); APPS] = [(360, 220), (420, 320), (420, 470)];
+// Window edges being resized.
+const LEFT: u8 = 1;
+const RIGHT: u8 = 2;
+const TOP: u8 = 4;
+const BOTTOM: u8 = 8;
 const TITLE: usize = 40;
 /// Screen height reserved for the dock.
 const DOCK: usize = 70;
@@ -26,6 +32,7 @@ pub struct Window {
     pub open: bool,
     pub minimized: bool,
     maximized: bool,
+    size: (usize, usize),
     /// Where the window was last; `None` until first opened, which centers it.
     pos: Option<(usize, usize)>,
 }
@@ -53,6 +60,10 @@ pub struct Desktop {
     pub mouse: (usize, usize),
     buttons: u8,
     drag: Option<(usize, usize, usize)>,
+    /// Window, edges, its rectangle and the pointer when resizing began.
+    resize: Option<(usize, u8, Rect, (usize, usize))>,
+    pub shift: bool,
+    pub ctrl: bool,
     menu: Option<Menu>,
     title_click: (usize, u32),
     pub task_sel: usize,
@@ -69,21 +80,23 @@ fn dock_slot(w: usize, h: usize, a: usize) -> Rect { ((w - APPS * 60) / 2 + a * 
 fn dock_panel(w: usize, h: usize) -> Rect { ((w - APPS * 60) / 2 - 6, h - 66, APPS * 60 + 12, 60) }
 
 /// Minimize, maximize and close buttons.
-fn title_button(r: Rect, k: usize) -> Rect { (r.0 + r.2 - 108 + k * 34, r.1 + 5, 30, 30) }
+fn title_button(r: Rect, k: usize) -> Rect { ((r.0 + r.2 + k * 34).saturating_sub(108), r.1 + 5, 30, 30) }
 
-fn content(r: Rect) -> Rect { (r.0, r.1 + TITLE, r.2, r.3 - TITLE) }
+fn content(r: Rect) -> Rect { (r.0, r.1 + TITLE, r.2, r.3.saturating_sub(TITLE)) }
 
 impl Desktop {
     pub fn new(mut shell: Shell, w: usize, h: usize) -> Desktop {
         for name in FOLDERS { let _ = shell.fs.create(shell.cwd, name, true); }
         let mut term = Term::new(SIZE[TERM].0.min(w) - 24);
-        term.print(b"SallyOS 0.6", PURPLE);
+        term.print(b"SallyOS 0.7", PURPLE);
         term.print(b"  type help\n", DIM);
         shell.prompt(&mut term);
         let files = Files::new(shell.fs, shell.cwd);
-        let closed = Window { open: false, minimized: false, maximized: false, pos: None };
-        Desktop { term, shell, files, win: [closed; APPS], order: [FILES, TASKS, TERM], mouse: (w / 2, h / 2), buttons: 0,
-            drag: None, menu: None, title_click: (APPS, 0), task_sel: TERM, stats: Stats::new(), now: 0, display: "",
+        let closed = Window { open: false, minimized: false, maximized: false, size: (0, 0), pos: None };
+        let mut win = [closed; APPS];
+        for a in 0..APPS { win[a].size = SIZE[a] }
+        Desktop { term, shell, files, win, order: [FILES, TASKS, TERM], mouse: (w / 2, h / 2), buttons: 0,
+            drag: None, resize: None, shift: false, ctrl: false, menu: None, title_click: (APPS, 0), task_sel: TERM, stats: Stats::new(), now: 0, display: "",
             anim: None, reset_term: false, w, h }
     }
 
@@ -104,7 +117,7 @@ impl Desktop {
     /// The window rectangle on screen.
     fn rect(&self, a: usize) -> Rect {
         if self.win[a].maximized { return (0, 0, self.w, self.h - DOCK) }
-        let (w, h) = (SIZE[a].0.min(self.w), SIZE[a].1.min(self.h - DOCK));
+        let (w, h) = (self.win[a].size.0.min(self.w), self.win[a].size.1.min(self.h - DOCK));
         let (x, y) = self.win[a].pos.unwrap_or(((self.w - w) / 2, (self.h - DOCK - h) / 2));
         (x.min(self.w - 60), y.min(self.h - DOCK - TITLE), w, h)
     }
@@ -112,11 +125,13 @@ impl Desktop {
     /// Keeps the terminal grid the size of its window.
     fn fit_terminal(&mut self) {
         let r = self.rect(TERM);
-        self.term.width = r.2 - 24;
-        self.term.visible = ((r.3 - TITLE - 20) / LH).min(crate::term::ROWS);
+        self.fit_terminal_to(r)
     }
 
-    pub fn intro(&mut self) { self.raise(TERM) }
+    fn fit_terminal_to(&mut self, r: Rect) {
+        self.term.width = r.2 - 24;
+        self.term.visible = (r.3.saturating_sub(TITLE + 20) / LH).min(crate::term::ROWS);
+    }
 
     /// True while frames are still needed, including the final one.
     pub fn animating(&mut self) -> bool {
@@ -187,7 +202,7 @@ impl Desktop {
             Some(TERM) => { self.fit_terminal(); self.shell.key(k, &mut self.term) }
             Some(FILES) => {
                 let (r, cwd) = (content(self.rect(FILES)), self.shell.cwd);
-                self.files.key(self.shell.fs, cwd, r, k)
+                self.files.key(self.shell.fs, cwd, r, k, self.shift)
             }
             Some(TASKS) => match k {
                 Key::Up => self.task_sel = self.task_sel.saturating_sub(1),
@@ -232,6 +247,58 @@ impl Desktop {
         self.order.iter().rev().copied().find(|&a| self.visible(a) && hit(p, self.rect(a)))
     }
 
+    /// The window edge under the pointer: the topmost window wins.
+    fn edge_at(&self, p: (usize, usize)) -> Option<(usize, u8)> {
+        if hit(p, dock_panel(self.w, self.h)) { return None }
+        for &a in self.order.iter().rev() {
+            if !self.visible(a) { continue }
+            let r = self.rect(a);
+            let (x, y, w, h) = r;
+            if !hit(p, (x.saturating_sub(6), y.saturating_sub(6), w + 12, h + 12)) { continue }
+            if self.win[a].maximized { return None }
+            let mut edges = 0;
+            if p.0 < x + 6 { edges |= LEFT }
+            if p.0 + 6 >= x + w { edges |= RIGHT }
+            if p.1 < y + 4 { edges |= TOP }
+            if p.1 + 6 >= y + h { edges |= BOTTOM }
+            // The title buttons reach close to the top right corner.
+            if (0..3).any(|k| hit(p, title_button(r, k))) { edges = 0 }
+            return (edges != 0).then_some((a, edges));
+        }
+        None
+    }
+
+    pub fn cursor_kind(&self) -> u8 {
+        let edges = match self.resize {
+            Some(r) => r.1,
+            None if self.menu.is_none() && self.buttons == 0 => self.edge_at(self.mouse).map_or(0, |e| e.1),
+            None => 0,
+        };
+        match edges {
+            0 => 0,
+            LEFT | RIGHT => 1,
+            TOP | BOTTOM => 2,
+            e if e == LEFT | TOP || e == RIGHT | BOTTOM => 3,
+            _ => 4,
+        }
+    }
+
+    fn apply_resize(&mut self) {
+        let Some((app, edges, (x, y, w, h), start)) = self.resize else { return };
+        let (dx, dy) = (self.mouse.0 as isize - start.0 as isize, self.mouse.1 as isize - start.1 as isize);
+        let (mut l, mut t) = (x as isize, y as isize);
+        let (mut r, mut b) = (l + w as isize, t + h as isize);
+        let (minw, minh) = (MIN[app].0.min(self.w) as isize, MIN[app].1.min(self.h - DOCK) as isize);
+        let (sw, sh) = (self.w as isize, (self.h - DOCK) as isize);
+        if edges & LEFT != 0 { l = (l + dx).min(r - minw).max(0) }
+        if edges & RIGHT != 0 { r = (r + dx).min(r.max(sw)).max(l + minw) }
+        if edges & TOP != 0 { t = (t + dy).min(b - minh).max(0) }
+        if edges & BOTTOM != 0 { b = (b + dy).min(b.max(sh)).max(t + minh) }
+        self.win[app].pos = Some((l as usize, t as usize));
+        self.win[app].size = ((r - l) as usize, (b - t) as usize);
+        if app == TERM { self.fit_terminal() }
+    }
+
     /// `buttons` bit 0 is left, bit 1 is right. Returns true if the desktop must be redrawn.
     pub fn pointer(&mut self, dx: i32, dy: i32, buttons: u8) -> bool {
         let step = |v: usize, d: i32, max: usize| (v as i32 + d).clamp(0, max as i32 - 1) as usize;
@@ -243,12 +310,17 @@ impl Desktop {
 
         if released & 1 != 0 {
             self.drag = None;
+            self.resize = None;
             let over = (self.window_at(self.mouse) == Some(FILES)).then(|| content(self.rect(FILES)));
             let cwd = self.shell.cwd;
             self.files.release(self.shell.fs, cwd, over, self.mouse);
             redraw = true;
         }
         if buttons & 1 != 0 && pressed == 0 {
+            if self.resize.is_some() {
+                self.apply_resize();
+                redraw = true;
+            }
             if let Some((app, ox, oy)) = self.drag {
                 let pos = (self.mouse.0.saturating_sub(ox), self.mouse.1.saturating_sub(oy).min(self.h - DOCK - TITLE));
                 // Dragging a maximized window restores it under the pointer.
@@ -265,7 +337,8 @@ impl Desktop {
                 }
                 redraw = true;
             }
-            redraw |= self.files.motion(self.mouse);
+            let body = content(self.rect(FILES));
+            redraw |= self.files.motion(self.shell.fs, body, self.mouse);
         }
         if let Some(mut menu) = self.menu {
             let hover = self.menu_row(&menu);
@@ -292,6 +365,11 @@ impl Desktop {
             }
             return;
         }
+        if let Some((app, edges)) = self.edge_at(m) {
+            self.raise(app);
+            self.resize = Some((app, edges, self.rect(app), m));
+            return;
+        }
         let Some(app) = self.window_at(m) else { return };
         self.raise(app);
         let r = self.rect(app);
@@ -316,7 +394,7 @@ impl Desktop {
             }
         } else if app == FILES {
             let cwd = self.shell.cwd;
-            self.files.press(self.shell.fs, cwd, body, m, self.now);
+            self.files.press(self.shell.fs, cwd, body, m, self.now, self.shift, self.ctrl);
         }
     }
 
@@ -347,20 +425,19 @@ impl Desktop {
 
     pub fn render(&mut self, c: &mut Canvas) {
         self.files.validate(self.shell.fs);
-        for y in 0..c.h {
-            let t = (y * 24 / c.h) as u32;
-            c.rect(0, y, c.w, 1, 0x0e0d0e + t * 0x010000 + (t / 4) * 0x000101);
-        }
+        c.wallpaper();
         let front = self.front();
-        // Windows too large for the animation buffer change instantly.
-        if self.anim.is_some_and(|(a, _, _)| { let r = self.rect(a); r.2 > SW || r.3 > SH }) { self.anim = None }
         let moving = self.anim.map(|a| a.0);
         for app in self.order {
-            if self.visible(app) && moving != Some(app) { self.draw_window(c, app, front == Some(app), true) }
+            if self.visible(app) && moving != Some(app) {
+                let r = self.rect(app);
+                self.draw_window(c, app, front == Some(app), r, self.win[app].maximized);
+            }
         }
         if let Some((app, fx, start)) = self.anim {
             let t = (self.now.wrapping_sub(start) * 256 / duration(fx)).min(256);
-            let t = 256 - (256 - t) * (256 - t) / 256; // ease out
+            // Ease in and out.
+            let t = t * t * (768 - 2 * t) / 65536;
             let r = self.rect(app);
             let (x, y, w, h) = r;
             let from: Rect = match fx {
@@ -370,11 +447,11 @@ impl Desktop {
             };
             // `amount` runs from 0 (at `from`) to 256 (the full window).
             let amount = if fx == Fx::Close { 256 - t } else { t };
-            let to = (lerp(from.0, x, amount), lerp(from.1, y, amount), lerp(from.2, w, amount), lerp(from.3, h, amount));
-            let alpha = match fx { Fx::Switch => 160 + amount * 96 / 256, Fx::Resize(_) => 256, _ => amount };
-            c.begin_layer(r);
-            self.draw_window(c, app, front == Some(app), false);
-            c.end_layer(r, to, alpha, if self.win[app].maximized { 0 } else { RADIUS });
+            let now = (lerp(from.0, x, amount), lerp(from.1, y, amount), lerp(from.2, w, amount), lerp(from.3, h, amount));
+            // The window is drawn for real at every step, so its contents reflow.
+            if app == TERM { self.fit_terminal_to((now.0, now.1, now.2.max(MIN[TERM].0), now.3.max(MIN[TERM].1))) }
+            self.draw_window(c, app, front == Some(app), now, self.win[app].maximized && t == 256);
+            if app == TERM { self.fit_terminal() }
         }
         self.draw_dock(c, front);
         if let Some(menu) = &self.menu { self.draw_menu(c, menu) }
@@ -384,15 +461,15 @@ impl Desktop {
     fn draw_dock(&self, c: &mut Canvas, front: Option<usize>) {
         let panel = dock_panel(self.w, self.h);
         c.shadow(panel, 22);
-        c.round(panel, 22, CONTAINER);
+        c.glass(panel, 22, CONTAINER, 120);
         for a in 0..APPS {
             let r = dock_slot(self.w, self.h, a);
             let active = front == Some(a);
-            c.round(r, 16, if active { PRIMARY } else { HIGH });
+            c.veil(r, 16, if active { PRIMARY } else { HIGHEST }, if active { 240 } else { 110 });
             c.icon(r.0 + 12, r.1 + 10, 28, ICONS[a], if active { ON_PRIMARY } else { ACCENT });
             if self.win[a].open {
                 let w = if active { 20 } else { 8 };
-                c.round((r.0 + (r.2 - w) / 2, r.1 + r.3 - 9, w, 4), 2, if active { ON_PRIMARY } else { ACCENT });
+                c.round((r.0 + (r.2 - w) / 2, r.1 + r.3 - 9, w, 4), 2, if active { GOLD } else { ACCENT });
             }
         }
     }
@@ -400,7 +477,7 @@ impl Desktop {
     fn draw_menu(&self, c: &mut Canvas, m: &Menu) {
         let r = (m.x, m.y, MENU_W, m.n * ROW + 12);
         c.shadow(r, 14);
-        c.round(r, 14, HIGHEST);
+        c.glass(r, 14, HIGH, 170);
         for (k, &item) in m.items[..m.n].iter().enumerate() {
             let (icon, label): (usize, &[u8]) = match item {
                 Item::File(Act::Open) => (icons::OPEN, b"Open"),
@@ -412,6 +489,7 @@ impl Desktop {
                 Item::File(Act::NewFolder) => (icons::NEWFOLDER, b"New folder"),
                 Item::File(Act::NewFile) => (icons::NEWFILE, b"New text file"),
                 Item::File(Act::Up) => (icons::UP, b"Go up"),
+                Item::File(Act::SelectAll) => (icons::CHECK, b"Select all"),
                 Item::Launch(a) => (ICONS[a], NAMES[a]),
                 Item::Minimize(_) => (icons::MINIMIZE, b"Minimize"),
                 Item::Maximize(a) => if self.win[a].maximized { (icons::RESTORE, b"Restore") } else { (icons::MAXIMIZE, b"Full screen") },
@@ -424,33 +502,34 @@ impl Desktop {
         }
     }
 
-    fn draw_window(&self, c: &mut Canvas, app: usize, active: bool, shadow: bool) {
-        let r = self.rect(app);
+    fn draw_window(&self, c: &mut Canvas, app: usize, active: bool, r: Rect, full: bool) {
         let (x, y, w, h) = r;
-        let radius = if self.win[app].maximized { 0 } else { RADIUS };
-        if shadow && radius > 0 { c.shadow(r, radius) }
-        // A one pixel outline, then the title bar over a rounded body.
-        c.round(r, radius, if active { PRIMARY } else { OUTLINE_VAR });
-        let inner = (x + 1, y + 1, w - 2, h - 2);
-        let radius = radius.saturating_sub(1);
-        c.round(inner, radius, CONTAINER);
-        c.set_clip((x + 1, y + 1, w - 2, TITLE - 1));
-        c.round(inner, radius, if active { HIGHEST } else { HIGH });
-        c.unclip();
+        let radius = if full { 0 } else { RADIUS };
+        if radius > 0 {
+            c.shadow(r, radius);
+            // The focused window casts a deeper shadow.
+            if active { c.shadow(r, radius) }
+        }
+        c.glass(r, radius, CONTAINER, 184);
+        c.set_clip((x, y, w, TITLE.min(h)));
+        c.veil(r, radius, if active { HIGHEST } else { HIGH }, if active { 150 } else { 90 });
 
+        c.set_clip(r);
         c.icon(x + 14, y + 10, 20, ICONS[app], if active { ACCENT } else { OUTLINE });
-        c.text(x + 44, y + 9, x + w - 116, NAMES[app], if active { ON_SURFACE } else { OUTLINE });
+        c.text(x + 44, y + 9, (x + w).saturating_sub(116), NAMES[app], if active { ON_SURFACE } else { OUTLINE });
         let max = if self.win[app].maximized { icons::RESTORE } else { icons::MAXIMIZE };
-        icon_button(c, title_button(r, 0), icons::MINIMIZE, if active { HIGH } else { CONTAINER }, ON_VARIANT);
-        icon_button(c, title_button(r, 1), max, if active { HIGH } else { CONTAINER }, ON_VARIANT);
-        icon_button(c, title_button(r, 2), icons::CLOSE, if active { PRIMARY } else { PRIMARY_CONTAINER }, ON_PRIMARY);
+        if w >= 160 {
+            icon_button(c, title_button(r, 0), icons::MINIMIZE, if active { HIGH } else { CONTAINER }, ON_VARIANT);
+            icon_button(c, title_button(r, 1), max, if active { HIGH } else { CONTAINER }, ON_VARIANT);
+            icon_button(c, title_button(r, 2), icons::CLOSE, if active { PRIMARY } else { PRIMARY_CONTAINER }, ON_PRIMARY);
+        }
 
-        let body = content(r);
-        c.set_clip((body.0 + 1, body.1, body.2 - 2, body.3 - 1));
+        // Lay out for at least the minimum size; smaller animation frames are clipped.
+        let body = content((x, y, w.max(MIN[app].0.min(self.w)), h.max(MIN[app].1.min(self.h - DOCK))));
+        c.set_clip((x, y + TITLE, w, h.saturating_sub(TITLE)));
         match app {
             TERM => {
-                let area = (x + 6, y + TITLE + 5, w - 12, h - TITLE - 11);
-                c.round(area, 10, SURFACE);
+                c.veil((x + 6, y + TITLE + 5, body.2 - 12, body.3 - 11), 10, SURFACE, 200);
                 self.term.render(c, x + 12, y + TITLE + 10);
             }
             FILES => self.files.draw(self.shell.fs, c, body, self.mouse),

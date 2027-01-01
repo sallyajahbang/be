@@ -1,17 +1,20 @@
-# SallyOS 0.6
+# SallyOS 0.7
 
-- Tema Material Design 3 gelap: charcoal dengan aksen merah gelap, window dan menu rounded.
-- Ikon untuk aplikasi, tombol, menu, sidebar, dan Task Manager.
-- Taskbar: hanya ikon aplikasi, di tengah bawah.
-- Window: minimize, full screen (tombol, double-click title bar, atau F11), F9 minimize.
-  Window baru muncul di tengah; setelah ditutup dibuka lagi di posisi terakhir (sampai reboot).
-- Files: sidebar folder umum, ikon folder/file, menu klik kanan, drag-and-drop,
-  Ctrl+C / Ctrl+X / Ctrl+V. Rename lewat klik kanan.
-- Task Manager: CPU, memori, GPU (ID, resolusi, waktu frame), RAM disk, uptime, daftar aplikasi.
-- Perbaikan: Paste tidak lagi bisa mengenai file lain yang memakai slot bekas; stack diperbesar.
+- Warna baru bernuansa laut ala Sameko Saba: biru, cyan, dan aksen pirang.
+- Wallpaper gradient abstrak.
+- Blur (frosted glass) di window, taskbar, dan menu. Outline window dihilangkan.
+- Boot langsung ke desktop kosong.
+- Animasi full screen / restore; isi window ikut menyesuaikan selama animasi.
+- Window bisa di-resize dari sisi dan sudutnya. Terminal, Files, dan Task Manager adaptif.
+- Files, multi select: klik, Ctrl+klik, Shift+klik, kotak seleksi, Ctrl+A, Shift+panah;
+  drag-and-drop, cut, copy, paste, dan delete untuk banyak item.
+- Perbaikan: Paste tidak lagi menimpa file bernama panjang (32 karakter).
 
 ## Batasan
 - CPU % = waktu yang dipakai UI SallyOS pada satu core.
 - Persentase pemakaian GPU tidak tersedia (belum ada driver GPU).
 - File disimpan di RAM dan hilang saat restart.
-- Animasi dilewati untuk window yang lebih besar dari 800x600.
+- Keyboard dan mouse hanya PS/2.
+
+# SallyOS 0.6
+Tema Material Design 3 gelap, ikon, taskbar tengah, minimize/full screen, Files, Task Manager.

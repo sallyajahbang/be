@@ -22,24 +22,52 @@ const PLACES: [(&[u8], usize, &[u8]); 7] = [
 const CELL: (usize, usize) = (104, 92);
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Act { Open, Cut, Copy, Paste, Rename, Delete, NewFolder, NewFile, Up }
+pub enum Act { Open, Cut, Copy, Paste, Rename, Delete, NewFolder, NewFile, Up, SelectAll }
+
+/// A set of nodes: the generation of each chosen slot, 0 for the others.
+#[derive(Clone, Copy)]
+struct Set([u32; NODES]);
+
+impl Set {
+    const EMPTY: Set = Set([0; NODES]);
+    fn has(&self, fs: &Fs, i: usize) -> bool { self.0[i] != 0 && fs.get(Ref(i, self.0[i])).is_some() }
+    fn add(&mut self, fs: &Fs, i: usize) { self.0[i] = fs.n[i].gen }
+    fn count(&self, fs: &Fs) -> usize { (0..NODES).filter(|&i| self.has(fs, i)).count() }
+    fn one(fs: &Fs, i: usize) -> Set { let mut s = Set::EMPTY; s.add(fs, i); s }
+}
 
 #[derive(Clone, Copy)]
-struct Press { item: Ref, start: (usize, usize), double: bool }
+struct Press { item: Ref, start: (usize, usize), double: bool, collapse: bool }
+
+/// A selection rectangle being dragged over empty space.
+#[derive(Clone, Copy)]
+struct Band { start: (usize, usize), end: (usize, usize), base: Set }
+
+impl Band {
+    fn rect(&self) -> Rect {
+        let (a, b) = (self.start, self.end);
+        (a.0.min(b.0), a.1.min(b.1), a.0.abs_diff(b.0) + 1, a.1.abs_diff(b.1) + 1)
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Rename { target: Ref, name: [u8; NAME], n: usize }
 
 pub struct Files {
     dir: Ref,
-    sel: Option<Ref>,
+    sel: Set,
+    /// Where a Shift selection starts, and the item the keyboard moves from.
+    anchor: Option<Ref>,
+    focus: Option<Ref>,
     view: Option<Ref>,
     top: usize,
-    clip: Option<(Ref, bool)>,
+    /// Cut or copied items; true for copy.
+    clip: Option<(Set, bool)>,
     rename: Option<Rename>,
     press: Option<Press>,
+    band: Option<Band>,
     pub drag: Option<Ref>,
-    msg: &'static str,
+    msg: Text,
     last_click: Option<(Ref, u32)>,
 }
 
@@ -47,8 +75,9 @@ struct Layout { side: Rect, up: Rect, path: Rect, grid: Rect, cols: usize, rows:
 
 fn layout(r: Rect) -> Layout {
     let (x, y, w, h) = r;
-    let side = (x, y, 168, h);
-    let main = x + 176;
+    // A narrow window keeps only the place icons.
+    let side = (x, y, if w < 560 { 48 } else { 168 }, h);
+    let main = x + side.2 + 8;
     let width = (x + w).saturating_sub(main + 8);
     let grid = (main, y + 48, width, h.saturating_sub(48 + 30));
     Layout {
@@ -90,27 +119,42 @@ fn system(fs: &Fs, i: usize) -> bool {
     (p == ROOT && fs.name(i) == b"home") || (p != ROOT && fs.n[p].parent == ROOT && fs.name(p) == b"home" && fs.n[i].dir && FOLDERS.contains(&fs.name(i)))
 }
 
-/// `name`, or `name2`, `name3`... if it is taken in `dir`.
-fn free_name(fs: &Fs, dir: usize, base: &[u8], out: &mut [u8; NAME]) -> usize {
-    // Insert the number before the extension.
-    let dot = base.iter().rposition(|&c| c == b'.').filter(|&d| d > 0).unwrap_or(base.len());
+/// `name`, or `name2`, `name3`... if it is taken in `dir`. Long names are shortened
+/// to make room for the number, so the result never names an existing item.
+fn free_name(fs: &Fs, dir: usize, base: &[u8], out: &mut [u8; NAME]) -> Option<usize> {
     let len = base.len().min(NAME);
     out[..len].copy_from_slice(&base[..len]);
-    if fs.child(dir, base).is_none() { return len }
+    if fs.child(dir, &out[..len]).is_none() { return Some(len) }
+    // Insert the number before the extension (a very long one counts as part of the name).
+    let dot = base.iter().rposition(|&c| c == b'.').filter(|&d| d > 0 && base.len() - d <= 8).unwrap_or(base.len());
+    let ext = &base[dot..];
     for k in 2..200 {
-        let t = Text::new().s(&base[..dot]).n(k).s(&base[dot..]);
-        if t.get().len() > NAME { break }
+        let digits = Text::new().n(k).get().len();
+        let stem = dot.min(NAME - ext.len() - digits);
+        let t = Text::new().s(&base[..stem]).n(k).s(ext);
         if fs.child(dir, t.get()).is_none() {
             out[..t.get().len()].copy_from_slice(t.get());
-            return t.get().len();
+            return Some(t.get().len());
         }
     }
-    len
+    None
+}
+
+fn say(s: &str) -> Text { Text::new().s(s.as_bytes()) }
+
+/// "3 items moved"
+fn tally(n: usize, what: &str) -> Text {
+    Text::new().n(n as u32).s(if n == 1 { b" item " } else { b" items " }).s(what.as_bytes())
+}
+
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 
 impl Files {
     pub fn new(fs: &Fs, dir: usize) -> Files {
-        Files { dir: fs.handle(dir), sel: None, view: None, top: 0, clip: None, rename: None, press: None, drag: None, msg: "", last_click: None }
+        Files { dir: fs.handle(dir), sel: Set::EMPTY, anchor: None, focus: None, view: None, top: 0, clip: None,
+            rename: None, press: None, band: None, drag: None, msg: Text::new(), last_click: None }
     }
 
     fn dir(&self, fs: &Fs) -> usize { fs.get(self.dir).unwrap_or(ROOT) }
@@ -119,20 +163,50 @@ impl Files {
     pub fn validate(&mut self, fs: &Fs) {
         if fs.get(self.dir).is_none() { self.dir = fs.handle(ROOT) }
         let dir = self.dir(fs);
-        let here = |r: Ref| fs.get(r).is_some_and(|i| fs.n[i].parent == dir);
-        if self.sel.is_some_and(|r| !here(r)) { self.sel = None }
+        for i in 0..NODES {
+            if self.sel.0[i] != 0 && !(self.sel.has(fs, i) && fs.n[i].parent == dir) { self.sel.0[i] = 0 }
+        }
         if self.view.is_some_and(|r| fs.get(r).is_none()) { self.view = None }
-        if self.clip.is_some_and(|(r, _)| fs.get(r).is_none()) { self.clip = None }
+        if self.clip.is_some_and(|(s, _)| s.count(fs) == 0) { self.clip = None }
         if self.rename.is_some_and(|n| fs.get(n.target).is_none()) { self.rename = None }
         if self.drag.is_some_and(|r| fs.get(r).is_none()) { self.drag = None }
     }
 
     fn enter(&mut self, fs: &Fs, dir: usize) {
         self.dir = fs.handle(dir);
-        self.sel = None;
+        self.clear_selection();
         self.view = None;
         self.top = 0;
-        self.msg = "";
+        self.msg = Text::new();
+    }
+
+    fn clear_selection(&mut self) {
+        self.sel = Set::EMPTY;
+        self.anchor = None;
+        self.focus = None;
+    }
+
+    fn select_only(&mut self, fs: &Fs, i: usize) {
+        self.sel = Set::one(fs, i);
+        self.anchor = Some(fs.handle(i));
+        self.focus = self.anchor;
+    }
+
+    /// Selects everything from the anchor to `i` in the order shown.
+    fn select_to(&mut self, fs: &Fs, i: usize) {
+        let mut e = [0; NODES];
+        let n = list(fs, self.dir(fs), &mut e);
+        let at = |k: usize| e[..n].iter().position(|&x| x == k);
+        let from = self.anchor.and_then(|a| fs.get(a)).and_then(at);
+        let (Some(from), Some(to)) = (from, at(i)) else { return self.select_only(fs, i) };
+        self.sel = Set::EMPTY;
+        for &k in &e[from.min(to)..=from.max(to)] { self.sel.add(fs, k) }
+        self.focus = Some(fs.handle(i));
+    }
+
+    /// The selected item, if exactly one is selected.
+    fn single(&self, fs: &Fs) -> Option<usize> {
+        (self.sel.count(fs) == 1).then(|| (0..NODES).find(|&i| self.sel.has(fs, i))).flatten()
     }
 
     fn go(&mut self, fs: &mut Fs, k: usize) {
@@ -144,7 +218,7 @@ impl Files {
         });
         match found {
             Some(d) if fs.n[d].dir => self.enter(fs, d),
-            _ => self.msg = "folder not found",
+            _ => self.msg = say("folder not found"),
         }
     }
 
@@ -152,73 +226,114 @@ impl Files {
         if fs.n[i].dir { self.enter(fs, i) } else { self.view = Some(fs.handle(i)) }
     }
 
-    fn move_into(&mut self, fs: &mut Fs, cwd: usize, item: usize, dir: usize) {
-        if fs.n[item].parent == dir || item == dir { return }
-        self.msg = if system(fs, item) {
-            "system folder cannot be moved"
-        } else if fs.inside(cwd, item) {
-            "in use by Terminal"
-        } else if fs.child(dir, fs.name(item)).is_some() {
-            "name already exists there"
-        } else {
-            // "." relative to `dir` means "into `dir`".
-            fs.transfer(dir, item, b".", false).err().unwrap_or("moved")
-        };
-        self.sel = None;
+    fn move_selection(&mut self, fs: &mut Fs, cwd: usize, dir: usize) {
+        let items = self.sel;
+        let (mut moved, mut problem) = (0, None);
+        for i in 0..NODES {
+            if !items.has(fs, i) || i == dir || fs.n[i].parent == dir { continue }
+            let result = if system(fs, i) {
+                Err("system folder cannot be moved")
+            } else if fs.inside(cwd, i) {
+                Err("in use by Terminal")
+            } else if fs.child(dir, fs.name(i)).is_some() {
+                Err("name already exists there")
+            } else {
+                // "." relative to `dir` means "into `dir`".
+                fs.transfer(dir, i, b".", false)
+            };
+            match result { Ok(()) => moved += 1, Err(e) => problem = Some(e) }
+        }
+        self.msg = match problem { Some(e) => say(e), None => tally(moved, "moved") };
+        self.clear_selection();
+    }
+
+    fn paste(&mut self, fs: &mut Fs, cwd: usize) {
+        let dir = self.dir(fs);
+        let Some((items, copy)) = self.clip else { self.msg = say("clipboard is empty"); return };
+        // Slots to paste are fixed up front: copies made here are not in the set.
+        let sources: [bool; NODES] = core::array::from_fn(|i| items.has(fs, i));
+        let (mut done, mut problem, mut left, mut pasted) = (0, None, Set::EMPTY, Set::EMPTY);
+        for i in 0..NODES {
+            if !sources[i] || fs.get(Ref(i, items.0[i])).is_none() { continue }
+            if !copy && fs.n[i].parent == dir { continue }
+            let result = if !copy && (system(fs, i) || fs.inside(cwd, i)) {
+                Err("in use")
+            } else {
+                let mut old = [0; NAME];
+                let l = fs.name(i).len();
+                old[..l].copy_from_slice(fs.name(i));
+                let mut name = [0; NAME];
+                match free_name(fs, dir, &old[..l], &mut name) {
+                    Some(n) => fs.transfer(dir, i, &name[..n], copy).map(|()| fs.child(dir, &name[..n])),
+                    None => Err("no free name"),
+                }
+            };
+            match result {
+                Ok(new) => { done += 1; if let Some(k) = new { pasted.add(fs, k) } }
+                Err(e) => { problem = Some(e); left.add(fs, i) }
+            }
+        }
+        if !copy { self.clip = (left.count(fs) > 0).then_some((left, false)) }
+        self.sel = pasted;
+        self.msg = match problem { Some(e) => say(e), None => tally(done, "pasted") };
     }
 
     pub fn act(&mut self, fs: &mut Fs, cwd: usize, act: Act) {
-        self.msg = "";
+        self.msg = Text::new();
         let dir = self.dir(fs);
-        let sel = self.sel.and_then(|r| fs.get(r));
-        match (act, sel) {
-            (Act::Up, _) => {
+        let count = self.sel.count(fs);
+        match act {
+            Act::Up => {
                 if self.view.take().is_none() { let p = fs.n[dir].parent; self.enter(fs, p) }
             }
-            (Act::NewFolder | Act::NewFile, _) => {
+            Act::NewFolder | Act::NewFile => {
                 self.view = None;
                 let folder = act == Act::NewFolder;
                 let mut name = [0; NAME];
-                let n = free_name(fs, dir, if folder { b"folder" } else { b"file.txt" }, &mut name);
+                let Some(n) = free_name(fs, dir, if folder { b"folder" } else { b"file.txt" }, &mut name) else { return };
                 match fs.create(dir, &name[..n], folder) {
                     Ok(i) => {
-                        self.sel = Some(fs.handle(i));
+                        self.select_only(fs, i);
                         self.rename = Some(Rename { target: fs.handle(i), name, n });
                     }
-                    Err(e) => self.msg = e,
+                    Err(e) => self.msg = say(e),
                 }
             }
-            (Act::Paste, _) => match self.clip.and_then(|(r, copy)| Some((fs.get(r)?, copy))) {
-                Some((i, copy)) => {
-                    if !copy && (system(fs, i) || fs.inside(cwd, i)) { self.msg = "in use"; return }
-                    if !copy && fs.n[i].parent == dir { self.clip = None; return }
-                    let old_name = { let mut b = [0; NAME]; let l = fs.name(i).len(); b[..l].copy_from_slice(fs.name(i)); (b, l) };
-                    let mut name = [0; NAME];
-                    let n = free_name(fs, dir, &old_name.0[..old_name.1], &mut name);
-                    let r = fs.transfer(dir, i, &name[..n], copy);
-                    if !copy && r.is_ok() { self.clip = None }
-                    self.msg = r.err().unwrap_or("pasted");
-                }
-                None => self.msg = "clipboard is empty",
-            },
-            (Act::Open, Some(i)) => self.open(fs, i),
-            (Act::Cut | Act::Copy, Some(i)) => {
-                self.clip = Some((fs.handle(i), act == Act::Copy));
-                self.msg = if act == Act::Copy { "copied" } else { "cut" };
+            Act::Paste => self.paste(fs, cwd),
+            Act::SelectAll => {
+                if self.view.is_some() { return }
+                for i in fs.children(dir) { self.sel.add(fs, i) }
+                self.msg = tally(self.sel.count(fs), "selected");
             }
-            (Act::Rename, Some(i)) => {
-                if system(fs, i) { self.msg = "system folder cannot be renamed"; return }
+            _ if count == 0 => self.msg = say("select an item first"),
+            Act::Open => {
+                let focus = self.focus.and_then(|r| fs.get(r)).filter(|&i| self.sel.has(fs, i));
+                if let Some(i) = focus.or_else(|| self.single(fs)) { self.open(fs, i) }
+            }
+            Act::Cut | Act::Copy => {
+                self.clip = Some((self.sel, act == Act::Copy));
+                self.msg = tally(count, if act == Act::Copy { "copied" } else { "cut" });
+            }
+            Act::Rename => {
+                let Some(i) = self.single(fs) else { self.msg = say("rename works on one item"); return };
+                if system(fs, i) { self.msg = say("system folder cannot be renamed"); return }
                 let mut name = [0; NAME];
                 let n = fs.name(i).len();
                 name[..n].copy_from_slice(fs.name(i));
                 self.rename = Some(Rename { target: fs.handle(i), name, n });
             }
-            (Act::Delete, Some(i)) => {
-                if system(fs, i) { self.msg = "system folder cannot be deleted" }
-                else if fs.inside(cwd, i) { self.msg = "in use by Terminal" }
-                else { fs.remove(i); self.sel = None; self.msg = "deleted" }
+            Act::Delete => {
+                let items = self.sel;
+                let (mut done, mut problem) = (0, None);
+                for i in 0..NODES {
+                    if !items.has(fs, i) { continue }
+                    if system(fs, i) { problem = Some("system folder cannot be deleted") }
+                    else if fs.inside(cwd, i) { problem = Some("in use by Terminal") }
+                    else { fs.remove(i); done += 1 }
+                }
+                self.clear_selection();
+                self.msg = match problem { Some(e) => say(e), None => tally(done, "deleted") };
             }
-            _ => self.msg = "select an item first",
         }
     }
 
@@ -235,10 +350,10 @@ impl Files {
         } else {
             fs.transfer(parent, i, new, false)
         };
-        self.msg = res.err().unwrap_or("renamed");
+        self.msg = say(res.err().unwrap_or("renamed"));
     }
 
-    pub fn key(&mut self, fs: &mut Fs, cwd: usize, r: Rect, k: Key) {
+    pub fn key(&mut self, fs: &mut Fs, cwd: usize, r: Rect, k: Key, shift: bool) {
         if let Some(mut n) = self.rename {
             match k {
                 Key::Char(c) if n.n < NAME => { n.name[n.n] = c; n.n += 1; self.rename = Some(n) }
@@ -252,7 +367,7 @@ impl Files {
         let l = layout(r);
         let mut e = [0; NODES];
         let n = list(fs, self.dir(fs), &mut e);
-        let at = self.sel.and_then(|s| fs.get(s)).and_then(|s| e[..n].iter().position(|&i| i == s));
+        let at = self.focus.and_then(|s| fs.get(s)).and_then(|s| e[..n].iter().position(|&i| i == s));
         match k {
             Key::Up | Key::Down | Key::Left | Key::Right if n > 0 && self.view.is_none() => {
                 let next = match (at, k) {
@@ -262,7 +377,7 @@ impl Files {
                     (Some(a), _) => (a + 1).min(n - 1),
                     (None, _) => 0,
                 };
-                self.sel = Some(fs.handle(e[next]));
+                if shift { self.select_to(fs, e[next]) } else { self.select_only(fs, e[next]) }
                 let row = next / l.cols;
                 self.top = self.top.clamp(row.saturating_sub(l.rows - 1), row);
             }
@@ -272,7 +387,8 @@ impl Files {
             Key::Cancel => self.act(fs, cwd, Act::Copy),
             Key::Cut => self.act(fs, cwd, Act::Cut),
             Key::Paste => self.act(fs, cwd, Act::Paste),
-            Key::Esc => { self.view = None; self.sel = None }
+            Key::SelectAll => self.act(fs, cwd, Act::SelectAll),
+            Key::Esc => { self.view = None; self.clear_selection() }
             _ => {}
         }
     }
@@ -286,8 +402,8 @@ impl Files {
             .find(|&(k, _)| hit(m, cell(l, k))).map(|(_, &i)| i)
     }
 
-    /// Where a drag released at `m` would put `item`.
-    fn drop_target(&self, fs: &Fs, l: &Layout, m: (usize, usize), item: usize) -> Option<usize> {
+    /// Where a drag released at `m` would put the selection.
+    fn drop_target(&self, fs: &Fs, l: &Layout, m: (usize, usize)) -> Option<usize> {
         let dir = self.dir(fs);
         let target = if let Some(k) = (0..PLACES.len()).find(|&k| hit(m, place_rect(l, k))) {
             fs.resolve(ROOT, PLACES[k].2)
@@ -296,10 +412,11 @@ impl Files {
         } else {
             self.item_at(fs, l, m)
         };
-        target.filter(|&t| fs.n[t].dir && t != item && t != fs.n[item].parent && !fs.inside(t, item))
+        target.filter(|&t| fs.n[t].dir && t != dir && !(0..NODES).any(|i| self.sel.has(fs, i) && fs.inside(t, i)))
     }
 
-    pub fn press(&mut self, fs: &mut Fs, cwd: usize, r: Rect, m: (usize, usize), now: u32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn press(&mut self, fs: &mut Fs, cwd: usize, r: Rect, m: (usize, usize), now: u32, shift: bool, ctrl: bool) {
         if self.rename.is_some() {
             let (_, _, cancel, ok) = dialog(r);
             if hit(m, ok) { self.finish_rename(fs, true) } else if hit(m, cancel) { self.finish_rename(fs, false) }
@@ -317,35 +434,66 @@ impl Files {
                 else { (self.top + l.rows).min(rows.saturating_sub(l.rows)) };
             return;
         }
-        match self.item_at(fs, &l, m) {
-            Some(i) => {
-                let item = fs.handle(i);
-                let double = self.last_click.is_some_and(|(r, t)| r == item && now.wrapping_sub(t) < 500);
-                self.sel = Some(item);
-                self.press = Some(Press { item, start: m, double });
-                self.last_click = Some((item, now));
-                self.msg = "";
-            }
-            None => { self.sel = None; self.msg = "" }
+        self.msg = Text::new();
+        let Some(i) = self.item_at(fs, &l, m) else {
+            // Empty space: start a selection rectangle; Ctrl adds to what is selected.
+            if !ctrl { self.clear_selection() }
+            self.band = Some(Band { start: m, end: m, base: self.sel });
+            return;
+        };
+        let item = fs.handle(i);
+        let double = !shift && !ctrl && self.last_click.is_some_and(|(r, t)| r == item && now.wrapping_sub(t) < 500);
+        self.last_click = Some((item, now));
+        let mut collapse = false;
+        if ctrl {
+            let on = !self.sel.has(fs, i);
+            self.sel.0[i] = if on { item.1 } else { 0 };
+            self.anchor = Some(item);
+            self.focus = Some(item);
+            if !on { return }
+        } else if shift {
+            self.select_to(fs, i);
+        } else if self.sel.has(fs, i) {
+            // Keep the group so it can be dragged; a plain click narrows it on release.
+            self.focus = Some(item);
+            collapse = true;
+        } else {
+            self.select_only(fs, i);
         }
+        self.press = Some(Press { item, start: m, double, collapse });
     }
 
     /// Pointer moved with the button held. Returns true if the window changed.
-    pub fn motion(&mut self, m: (usize, usize)) -> bool {
+    pub fn motion(&mut self, fs: &Fs, r: Rect, m: (usize, usize)) -> bool {
+        if let Some(mut band) = self.band {
+            let l = layout(r);
+            let g = l.grid;
+            band.end = (m.0.clamp(g.0, g.0 + g.2.saturating_sub(1)), m.1.clamp(g.1, g.1 + g.3.saturating_sub(1)));
+            self.band = Some(band);
+            let mut e = [0; NODES];
+            let n = list(fs, self.dir(fs), &mut e);
+            self.sel = band.base;
+            for (k, &i) in e[..n].iter().skip(self.top * l.cols).take(l.rows * l.cols).enumerate() {
+                if overlaps(band.rect(), cell(&l, k)) { self.sel.add(fs, i) }
+            }
+            return true;
+        }
         let Some(p) = self.press else { return false };
         if self.drag.is_none() && (m.0.abs_diff(p.start.0) > 6 || m.1.abs_diff(p.start.1) > 6) { self.drag = Some(p.item) }
         self.drag.is_some()
     }
 
     pub fn release(&mut self, fs: &mut Fs, cwd: usize, r: Option<Rect>, m: (usize, usize)) {
+        self.band = None;
         let Some(p) = self.press.take() else { return };
         let dragged = self.drag.take();
         let Some(i) = fs.get(p.item) else { return };
         match (dragged, r) {
             (Some(_), Some(r)) => {
-                if let Some(t) = self.drop_target(fs, &layout(r), m, i) { self.move_into(fs, cwd, i, t) }
+                if let Some(t) = self.drop_target(fs, &layout(r), m) { self.move_selection(fs, cwd, t) }
             }
-            (None, _) if p.double => { self.last_click = None; self.open(fs, i) }
+            (None, _) if p.double => { self.last_click = None; self.select_only(fs, i); self.open(fs, i) }
+            (None, _) if p.collapse => self.select_only(fs, i),
             _ => {}
         }
     }
@@ -356,12 +504,13 @@ impl Files {
         if self.rename.is_some() || self.view.is_some() || !hit(m, l.grid) { return &[] }
         match self.item_at(fs, &l, m) {
             Some(i) => {
-                self.sel = Some(fs.handle(i));
-                &[Act::Open, Act::Cut, Act::Copy, Act::Rename, Act::Delete]
+                if !self.sel.has(fs, i) { self.select_only(fs, i) }
+                if self.sel.count(fs) > 1 { &[Act::Cut, Act::Copy, Act::Delete] }
+                else { &[Act::Open, Act::Cut, Act::Copy, Act::Rename, Act::Delete] }
             }
             None => {
-                self.sel = None;
-                &[Act::NewFolder, Act::NewFile, Act::Paste, Act::Up]
+                self.clear_selection();
+                &[Act::NewFolder, Act::NewFile, Act::Paste, Act::SelectAll, Act::Up]
             }
         }
     }
@@ -370,9 +519,9 @@ impl Files {
         let l = layout(r);
         let dir = self.dir(fs);
         let dragged = self.drag.and_then(|d| fs.get(d));
-        let target = dragged.and_then(|d| self.drop_target(fs, &l, mouse, d));
+        let target = dragged.and_then(|_| self.drop_target(fs, &l, mouse));
 
-        c.rect(l.side.0, l.side.1, l.side.2, l.side.3.saturating_sub(14), LOW);
+        c.veil((l.side.0 + 4, l.side.1 + 4, l.side.2 - 4, l.side.3.saturating_sub(12)), 12, LOW, 150);
         for (k, &(name, icon, path)) in PLACES.iter().enumerate() {
             let p = place_rect(&l, k);
             let node = fs.resolve(ROOT, path);
@@ -380,7 +529,7 @@ impl Files {
             if target.is_some() && node == target && hit(mouse, p) { c.round(p, 17, PRIMARY) }
             else if active { c.round(p, 17, PRIMARY_CONTAINER) }
             c.icon(p.0 + 10, p.1 + 7, 20, icon, if active { ON_CONTAINER } else { ACCENT });
-            c.text(p.0 + 38, p.1 + 6, p.0 + p.2, name, if active { ON_CONTAINER } else { ON_VARIANT });
+            if l.side.2 > 100 { c.text(p.0 + 38, p.1 + 6, p.0 + p.2, name, if active { ON_CONTAINER } else { ON_VARIANT }); }
         }
 
         icon_button(c, l.up, icons::UP, if target.is_some() && hit(mouse, l.up) { PRIMARY } else { HIGH }, ON_SURFACE);
@@ -393,24 +542,34 @@ impl Files {
 
         let g = l.grid;
         if let Some(i) = self.view.and_then(|v| fs.get(v)) {
-            card(c, (g.0, g.1, g.2, g.3), LOW);
+            c.veil(g, 14, LOW, 180);
             let mut y = g.1 + 10;
-            for line in fs.n[i].data[..fs.n[i].len].split(|&b| b == b'\n') {
-                if y + LH > g.1 + g.3 { break }
-                c.text(g.0 + 14, y, g.0 + g.2 - 10, line, ON_SURFACE);
-                y += LH;
+            for mut line in fs.n[i].data[..fs.n[i].len].split(|&b| b == b'\n') {
+                // Wrap to the window width.
+                loop {
+                    if y + LH > g.1 + g.3 { break }
+                    let (mut n, mut px) = (0, 0);
+                    while n < line.len() && (n == 0 || px + text_width(&line[n..n + 1]) + 28 <= g.2) {
+                        px += text_width(&line[n..n + 1]);
+                        n += 1;
+                    }
+                    c.text(g.0 + 14, y, g.0 + g.2 - 10, &line[..n], ON_SURFACE);
+                    y += LH;
+                    line = &line[n..];
+                    if line.is_empty() { break }
+                }
             }
         } else {
             let mut e = [0; NODES];
             let count = list(fs, dir, &mut e);
-            let cut = self.clip.filter(|c| !c.1).and_then(|c| fs.get(c.0));
+            let cut = self.clip.filter(|c| !c.1).map(|c| c.0);
             for (k, &i) in e[..count].iter().skip(self.top * l.cols).take(l.rows * l.cols).enumerate() {
                 let b = cell(&l, k);
                 let node = &fs.n[i];
                 if target == Some(i) && hit(mouse, b) { c.round(b, 12, PRIMARY) }
-                else if self.sel.and_then(|s| fs.get(s)) == Some(i) { c.round(b, 12, PRIMARY_CONTAINER) }
+                else if self.sel.has(fs, i) { c.veil(b, 12, PRIMARY_CONTAINER, 230) }
                 let mut color = if node.dir { ACCENT } else { ON_VARIANT };
-                if cut == Some(i) || dragged == Some(i) { color = OUTLINE_VAR }
+                if cut.is_some_and(|s| s.has(fs, i)) || (dragged.is_some() && self.sel.has(fs, i)) { color = OUTLINE_VAR }
                 c.icon(b.0 + (b.2 - 48) / 2, b.1 + 10, 48, if node.dir { icons::FOLDER } else { icons::FILE }, color);
                 let name = fs.name(i);
                 let width = text_width(name);
@@ -424,7 +583,7 @@ impl Files {
             }
             if count == 0 {
                 c.icon(g.0 + g.2 / 2 - 24, g.1 + g.3 / 2 - 48, 48, icons::FOLDER, OUTLINE_VAR);
-                let s = b"Empty folder - right-click to add";
+                let s: &[u8] = if g.2 > 320 { b"Empty folder - right-click to add" } else { b"Empty folder" };
                 c.text(g.0 + g.2.saturating_sub(text_width(s)) / 2, g.1 + g.3 / 2 + 8, g.0 + g.2, s, OUTLINE);
             }
             let rows = count.div_ceil(l.cols);
@@ -435,12 +594,24 @@ impl Files {
             }
         }
 
+        if let Some(band) = &self.band {
+            let b = band.rect();
+            c.veil(b, 0, ACCENT, 60);
+            for edge in [(b.0, b.1, b.2, 1), (b.0, b.1 + b.3 - 1, b.2, 1), (b.0, b.1, 1, b.3), (b.0 + b.2 - 1, b.1, 1, b.3)] {
+                c.rect(edge.0, edge.1, edge.2, edge.3, ACCENT);
+            }
+        }
+
         let y = r.1 + r.3 - 28;
         let mut e = [0; NODES];
         let count = list(fs, dir, &mut e) as u32;
-        let status = if self.msg.is_empty() { Text::new().n(count).s(b" item(s)") } else { Text::new().s(self.msg.as_bytes()) };
+        let quiet = self.msg.get().is_empty();
+        let chosen = self.sel.count(fs) as u32;
+        let status = if !quiet { self.msg }
+            else if chosen > 1 { Text::new().n(chosen).s(b" of ").n(count).s(b" selected") }
+            else { Text::new().n(count).s(b" item(s)") };
         c.icon(l.grid.0 + 6, y + 1, 20, icons::INFO, OUTLINE);
-        c.text(l.grid.0 + 32, y, l.grid.0 + l.grid.2, status.get(), if self.msg.is_empty() { OUTLINE } else { ACCENT });
+        c.text(l.grid.0 + 32, y, l.grid.0 + l.grid.2, status.get(), if quiet { OUTLINE } else { ACCENT });
 
         if let Some(n) = &self.rename {
             c.tint(r, 0, 130);
@@ -460,7 +631,9 @@ impl Files {
     /// The icon that follows the pointer during a drag.
     pub fn draw_ghost(&self, fs: &Fs, c: &mut Canvas, m: (usize, usize)) {
         let Some(i) = self.drag.and_then(|d| fs.get(d)) else { return };
-        let name = fs.name(i);
+        let many = self.sel.count(fs);
+        let label = if many > 1 { tally(many, "") } else { Text::new().s(fs.name(i)) };
+        let name = label.get();
         let r = (m.0 + 12, m.1 + 12, 48 + text_width(name), 36);
         c.round(r, 18, PRIMARY_CONTAINER);
         c.icon(r.0 + 12, r.1 + 8, 20, if fs.n[i].dir { icons::FOLDER } else { icons::FILE }, ON_CONTAINER);

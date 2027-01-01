@@ -73,7 +73,7 @@ pub fn reboot() -> ! {
 }
 
 #[derive(Clone, Copy)]
-pub enum Key { Char(u8), Enter, Back, Del, Tab, Left, Right, Up, Down, Home, End, ClearScreen, Cancel, Cut, Paste, Esc, F(u8), Switch, CloseWindow, Minimize, Maximize }
+pub enum Key { Char(u8), Enter, Back, Del, Tab, Left, Right, Up, Down, Home, End, ClearScreen, Cancel, Cut, Paste, Esc, F(u8), Switch, CloseWindow, Minimize, Maximize, SelectAll }
 
 // Scancode set 1, layout US.
 const LOWER: &[u8; 58] = b"\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -127,7 +127,7 @@ impl Kbd {
                 let low = *LOWER.get(code as usize)?;
                 if low == 0 { return None }
                 if self.ctrl {
-                    return match low { b'l' => Some(Key::ClearScreen), b'c' => Some(Key::Cancel), b'x' => Some(Key::Cut), b'v' => Some(Key::Paste), _ => None };
+                    return match low { b'l' => Some(Key::ClearScreen), b'c' => Some(Key::Cancel), b'x' => Some(Key::Cut), b'v' => Some(Key::Paste), b'a' => Some(Key::SelectAll), _ => None };
                 }
                 let mut upper = self.shift != 0;
                 if low.is_ascii_lowercase() { upper ^= self.caps }
@@ -159,7 +159,7 @@ fn splash(c: &mut gfx::Canvas) {
         let (w, h) = (144 + ease * 144 / 256, 44 + ease * 44 / 256);
         c.end_layer((0, 0, 72, 22), ((c.w - w) / 2, c.h / 2 - h, w, h), ease as u32, 0);
         c.rect(c.w / 2 - 100, c.h / 2 + 30, 200, 4, theme::HIGHEST);
-        c.rect(c.w / 2 - 100, c.h / 2 + 30, (ms as usize / 8).min(200), 4, 0xc4374d);
+        c.rect(c.w / 2 - 100, c.h / 2 + 30, (ms as usize / 8).min(200), 4, theme::ACCENT);
         c.present();
         if ms >= 1700 { return }
     }
@@ -227,8 +227,6 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     splash(&mut c);
     ps2::init_mouse();
     d.now = ps2::millis();
-    // Open the Terminal with its animation.
-    d.intro();
 
     let mut kbd = Kbd::default();
     let mut mouse = ps2::Mouse::default();
@@ -252,10 +250,12 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
             let byte = unsafe { inb(0x60) };
             if status & 0x20 != 0 {
                 if let Some((dx, dy, buttons)) = mouse.feed(byte, tsc()) {
+                    (d.shift, d.ctrl) = (kbd.shift != 0, kbd.ctrl);
                     dirty |= d.pointer(dx, dy, buttons);
                     moved = true;
                 }
             } else if let Some(key) = kbd.decode(byte) {
+                (d.shift, d.ctrl) = (kbd.shift != 0, kbd.ctrl);
                 d.key(key);
                 dirty = true;
             }
@@ -288,7 +288,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 frames += 1;
                 spent += tsc() - from;
             }
-            c.cursor(d.mouse);
+            c.cursor(d.mouse, d.cursor_kind());
             dirty = false;
             moved = false;
             busy += tsc() - t0;

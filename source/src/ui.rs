@@ -38,7 +38,6 @@ impl Text {
     pub fn get(&self) -> &[u8] { &self.b[..self.n] }
 }
 
-pub fn card(c: &mut Canvas, r: Rect, color: u32) { c.round(r, 14, color) }
 
 /// A pill button with an icon and a label.
 pub fn button(c: &mut Canvas, r: Rect, icon: usize, label: &[u8], filled: bool) {
