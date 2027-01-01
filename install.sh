@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installer x200os. Pakai GRUB Linux yang sudah ada (BIOS maupun UEFI).
+# Installer Kontol OS. Pakai GRUB Linux yang sudah ada (BIOS maupun UEFI).
 set -euo pipefail
 die(){ echo "ERROR: $*" >&2; exit 1; }
 usage(){ cat <<U
@@ -64,14 +64,15 @@ use)
   NEW=$DEV ;;
 *) usage ;;
 esac
-mkfs.ext4 -F -L X200OS "$NEW"
+mkfs.ext4 -F -L KONTOLOS "$NEW"
 M=$(mktemp -d); mount "$NEW" "$M"
 mkdir -p "$M/boot"; cp "$KERNEL" "$M/boot/"; umount "$M"; rmdir "$M"
 UUID=$(blkid -o value -s UUID "$NEW")
-cat > /etc/grub.d/41_x200os <<G
+rm -f /etc/grub.d/41_x200os
+cat > /etc/grub.d/41_kontolos <<G
 #!/bin/sh
 cat <<'E'
-menuentry "x200os" {
+menuentry "Kontol OS" {
   insmod part_gpt
   insmod part_msdos
   insmod ext2
@@ -82,8 +83,8 @@ menuentry "x200os" {
 }
 E
 G
-chmod +x /etc/grub.d/41_x200os
+chmod +x /etc/grub.d/41_kontolos
 if [[ -n $UPD ]]; then "$UPD"; else
   CFG=/boot/grub/grub.cfg; [[ -d /boot/grub2 ]] && CFG=/boot/grub2/grub.cfg
   "$MK" -o "$CFG"; fi
-echo "Selesai. x200os ada di $NEW. Reboot, tahan Shift/Esc untuk menu GRUB."
+echo "Selesai. Kontol OS ada di $NEW. Reboot, tahan Shift/Esc untuk menu GRUB."
