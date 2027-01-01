@@ -69,6 +69,7 @@ gdtr: .short 23
 .long gdt
 .section .bss
 .balign 4096
+.global p4
 p4: .skip 4096
 p3: .skip 4096
 p2: .skip 16384
@@ -77,6 +78,8 @@ stack_top:
 "#);
 
 
+mod hda;
+mod smp;
 static UI: &[u8] = include_bytes!("ui.bin");
 static MONO: &[u8] = include_bytes!("mono.bin");
 const GREEN: u32 = 0xa6e3a1;
@@ -120,11 +123,19 @@ impl Gfx {
         for &ch in s { x += self.glyph(UI, 18, 22, x, y, ch, c); }
         x
     }
-    fn present(&self) {
-        let w = self.w as usize;
-        for y in 0..self.h as usize {
-            unsafe { core::ptr::copy_nonoverlapping(self.buf()[y * w..].as_ptr(), (self.fb + y * self.pitch) as *mut u32, w) }
-        }
+    fn present(&self) { smp::copy(self.buf().as_ptr() as usize, self.fb, self.pitch, self.w as usize, self.h as usize) }
+    // kursor digambar langsung ke layar; area lama dipulihkan dari back buffer
+    fn cursor(&self, old: (i32, i32), new: (i32, i32)) {
+        let put = |x: i32, y: i32, c: u32| if x >= 0 && y >= 0 && x < self.w && y < self.h {
+            unsafe { core::ptr::write_volatile((self.fb + y as usize * self.pitch + x as usize * 4) as *mut u32, c) }
+        };
+        for j in 0..16 { for i in 0..13 {
+            let (x, y) = (old.0 + i, old.1 + j);
+            if x < self.w && y < self.h { put(x, y, self.buf()[(y * self.w + x) as usize]); }
+        }}
+        for j in 0..16 { for i in 0..j * 2 / 3 + 2 {
+            put(new.0 + i, new.1 + j, if i == 0 || i > j * 2 / 3 || j == 15 { 0 } else { 0xffffff });
+        }}
     }
 }
 
@@ -174,14 +185,48 @@ fn inb(port: u16) -> u8 { let v; unsafe { asm!("in al, dx", out("al") v, in("dx"
 fn outb(port: u16, v: u8) { unsafe { asm!("out dx, al", in("dx") port, in("al") v) } }
 fn outl(port: u16, v: u32) { unsafe { asm!("out dx, eax", in("dx") port, in("eax") v) } }
 fn inl(port: u16) -> u32 { let v; unsafe { asm!("in eax, dx", out("eax") v, in("dx") port) } v }
-fn tsc() -> u64 { let (a, d): (u32, u32); unsafe { asm!("rdtsc", out("eax") a, out("edx") d) } (d as u64) << 32 | a as u64 }
+use smp::tsc;
 
 // VSync: baca scanline GPU Intel Ivy Bridge (pipe A)
+fn pci(dev: u32, f: u32, r: u32) -> u32 { outl(0xcf8, 0x8000_0000 | dev << 11 | f << 8 | r); inl(0xcfc) }
 fn intel_mmio() -> usize {
-    let cfg = |r: u32| { outl(0xcf8, 0x8000_1000 | r); inl(0xcfc) };
-    let id = cfg(0);
+    let id = pci(2, 0, 0);
     if id & 0xffff != 0x8086 || !matches!(id >> 16, 0x152 | 0x156 | 0x15a | 0x162 | 0x166 | 0x16a) { return 0; }
-    (cfg(0x10) & !0xf) as usize
+    (pci(2, 0, 0x10) & !0xf) as usize
+}
+fn find_audio() -> Option<hda::Hda> {
+    // 00:1b.0 = audio analog PCH; dicek dulu supaya tidak memilih audio HDMI
+    for d in core::iter::once(27).chain(0..32) { for f in 0..8 {
+        if pci(d, f, 0) & 0xffff == 0xffff || pci(d, f, 8) >> 16 != 0x0403 { continue; }
+        outl(0xcf8, 0x8000_0004 | d << 11 | f << 8);
+        let c = inl(0xcfc);
+        outl(0xcfc, c & 0xffff | 6);
+        let bar = (pci(d, f, 0x10) & !0xf) as usize;
+        if bar != 0 && pci(d, f, 0x14) == 0 { return hda::Hda::init(bar); }
+    }}
+    None
+}
+// Kecerahan panel (Ivy Bridge: PWM CPU, maksimum di PCH)
+fn backlight(m: usize, pct: u32) {
+    if m == 0 { return; }
+    let max = unsafe { read_volatile((m + 0xc8254) as *const u32) } >> 16;
+    if max > 0 { unsafe { core::ptr::write_volatile((m + 0x48254) as *mut u32, max * pct / 100) } }
+}
+// Frekuensi TSC (kHz) diukur dengan PIT channel 2
+fn tsc_khz() -> u64 {
+    outb(0x61, inb(0x61) & !2 | 1);
+    outb(0x43, 0xb0); outb(0x42, 0x9c); outb(0x42, 0x2e); // 10 ms
+    let t = tsc();
+    while inb(0x61) & 0x20 == 0 && tsc() - t < 1_000_000_000 {}
+    ((tsc() - t) / 10).max(1000)
+}
+pub fn set_pat() {
+    unsafe {
+        let (mut a, d): (u32, u32);
+        asm!("rdmsr", in("ecx") 0x277u32, out("eax") a, out("edx") d);
+        a = a & !0xff00 | 0x0100;
+        asm!("wrmsr", in("ecx") 0x277u32, in("eax") a, in("edx") d);
+    }
 }
 fn vblank(m: usize) -> bool {
     let rd = |o: usize| unsafe { read_volatile((m + o) as *const u32) };
@@ -196,10 +241,7 @@ fn vblank(m: usize) -> bool {
 }
 // Framebuffer write-combining supaya salin frame cepat
 unsafe fn write_combine(fb: usize, len: usize) {
-    let (mut a, d): (u32, u32);
-    asm!("rdmsr", in("ecx") 0x277u32, out("eax") a, out("edx") d);
-    a = a & !0xff00 | 0x0100;
-    asm!("wrmsr", in("ecx") 0x277u32, in("eax") a, in("edx") d);
+    set_pat();
     let cr3: usize;
     asm!("mov {}, cr3", out(reg) cr3);
     let p3 = *(cr3 as *const u64) as usize & !0xfff;
@@ -220,7 +262,7 @@ fn mouse_init() {
     wait_in(); outb(0x64, 0x20); wait_out();
     let c = inb(0x60) & !0x20;
     wait_in(); outb(0x64, 0x60); wait_in(); outb(0x60, c);
-    mouse_cmd(0xf6); mouse_cmd(0xf4);
+    mouse_cmd(0xf6); mouse_cmd(0xf3); mouse_cmd(200); mouse_cmd(0xf4);
 }
 
 fn decode(s: u8, shift: &mut bool, caps: &mut bool) -> u8 {
@@ -234,6 +276,7 @@ fn decode(s: u8, shift: &mut bool, caps: &mut bool) -> u8 {
         0x50 => return 0x12,
         0x3b => return 0x13, // F1
         0x3c => return 0x14, // F2
+        0x3d => return 0x15, // F3
         _ if (s as usize) < LO.len() => {
             let mut c = if *shift { HI[s as usize] } else { LO[s as usize] };
             if *caps && c.is_ascii_alphabetic() { c ^= 0x20; }
@@ -271,7 +314,7 @@ fn run(t: &mut Term, fs: &mut Fs, line: &[u8]) {
     let (cmd, arg) = split(line);
     let ok = match cmd {
         b"" => true,
-        b"help" => { t.print(b"help ls cd pwd mkdir touch cat write rm clear about reboot\nTab lengkapi, panah atas ulangi, F1 Terminal, F2 Settings\n", FG); true }
+        b"help" => { t.print(b"help ls cd pwd mkdir touch cat write rm clear about reboot\nTab lengkapi, panah atas ulangi, F1 Terminal, F2 Settings, F3 Task Manager\n", FG); true }
         b"ls" => {
             for i in 1..64 { if fs.n[i].used && fs.n[i].parent == fs.cwd {
                 let d = fs.n[i].dir;
@@ -304,7 +347,7 @@ fn run(t: &mut Term, fs: &mut Fs, line: &[u8]) {
             _ => false,
         },
         b"clear" => { t.clear(); true }
-        b"about" => { t.print(b"Kontol OS 0.2 - kernel Rust untuk Asus X200CA\n", GREEN); true }
+        b"about" => { t.print(b"Kontol OS 0.3 - kernel Rust untuk Asus X200CA\n", GREEN); true }
         b"reboot" => { outb(0x64, 0xfe); outb(0xcf9, 6); true }
         _ => false,
     };
@@ -314,33 +357,52 @@ fn run(t: &mut Term, fs: &mut Fs, line: &[u8]) {
 
 #[derive(Clone, Copy)]
 struct Win { x: i32, y: i32, w: i32, h: i32, open: bool }
-struct Ui { win: [Win; 2], top: usize, mx: i32, my: i32, drag: Option<(i32, i32)>, cat: usize,
-    wall: usize, acc: usize, light: bool, speed: i32, vsync: bool, mmio: usize, ram: u64,
+const APPS: [&str; 3] = ["Terminal", "Settings", "Task Manager"];
+struct Ui { win: [Win; 3], z: [usize; 3], mx: i32, my: i32, drag: Option<(i32, i32)>, cat: usize,
+    wall: usize, acc: usize, light: bool, speed: i32, vsync: bool, mmio: usize, ram: u64, kmem: u64,
+    audio: Option<hda::Hda>, vol: usize, bright: usize, stop_at: u64, khz: u64,
+    up: u64, fps: u64, frames: u64, us: u64, load: [u64; smp::MAX],
     line: [u8; 64], len: usize, last: [u8; 64], llen: usize }
 
 impl Ui {
-    fn open(&mut self, i: usize) { self.win[i].open = true; self.top = i; }
+    fn top(&self) -> Option<usize> { self.z.iter().rev().copied().find(|&i| self.win[i].open) }
+    fn open(&mut self, i: usize) {
+        self.win[i].open = true;
+        let p = self.z.iter().position(|&a| a == i).unwrap_or(0);
+        self.z[p..].rotate_left(1);
+    }
+    fn beep(&mut self) {
+        if let Some(a) = &self.audio { a.play([2000, 6000, 14000][self.vol]); self.stop_at = tsc() + self.khz * 500; }
+    }
     fn click(&mut self, g: &Gfx) {
         let (mx, my) = (self.mx, self.my);
-        if my >= g.h - 40 { if mx < 120 { self.open(0) } else if mx < 240 { self.open(1) } return; }
-        for i in [self.top, 1 - self.top] {
+        if my >= g.h - 40 { if mx < 450 { self.open((mx / 150) as usize) } return; }
+        for k in (0..3).rev() {
+            let i = self.z[k];
             let w = self.win[i];
             let (x, y) = (mx - w.x, my - w.y);
             if !w.open || x < 0 || y < 0 || x >= w.w || y >= w.h { continue; }
-            self.top = i;
-            if y < 32 { if x > w.w - 32 { self.win[i].open = false; self.top = 1 - i; } else { self.drag = Some((x, y)); } }
-            else if i == 1 {
-                let y = y - 32;
-                if x < 150 { if y < 160 { self.cat = (y / 40) as usize; } return; }
+            self.open(i);
+            if y < 32 { if x > w.w - 32 { self.win[i].open = false; } else { self.drag = Some((x, y)); } return; }
+            let y = y - 32;
+            if i == 1 {
+                if x < 150 { if y < 200 { self.cat = (y / 40) as usize; } return; }
                 let col = ((x - 170) / 90).max(0) as usize;
                 match (self.cat, y) {
                     (0, 46..=82) => self.wall = col.min(3),
                     (0, 126..=162) => self.acc = col.min(3),
                     (0, 206..=242) => self.light = col > 0,
                     (1, 46..=82) => self.vsync = col == 0,
+                    (1, 126..=162) => { self.bright = col.min(3); backlight(self.mmio, self.bright as u32 * 25 + 25) }
                     (2, 46..=82) => self.speed = col.min(2) as i32 + 1,
+                    (3, 46..=82) => { self.vol = col.min(2); self.beep() }
                     _ => {}
                 }
+            }
+            // tombol "Akhiri" di Task Manager
+            if i == 2 && x > w.w - 110 {
+                let a = (y - 330) / 28;
+                if y >= 330 && a < 3 { self.win[a as usize].open = false; }
             }
             return;
         }
@@ -357,27 +419,24 @@ impl Ui {
     fn draw(&self, g: &Gfx, fs: &Fs, t: &Term) {
         g.rect(0, 0, g.w, g.h, WALL[self.wall]);
         g.rect(0, g.h - 40, g.w, 40, 0x11111b);
-        for (i, n) in ["Terminal", "Settings"].iter().enumerate() {
-            let x = i as i32 * 120;
-            if self.win[i].open { g.rect(x + 20, g.h - 5, 80, 3, ACC[self.acc]); }
-            g.text(x + 30, g.h - 32, n.as_bytes(), 0xffffff);
+        for (i, n) in APPS.iter().enumerate() {
+            let x = i as i32 * 150;
+            if self.win[i].open { g.rect(x + 20, g.h - 5, 100, 3, ACC[self.acc]); }
+            g.text(x + 24, g.h - 32, n.as_bytes(), 0xffffff);
         }
         g.text(g.w - 110, g.h - 32, b"Kontol OS", ACC[self.acc]);
-        for i in [1 - self.top, self.top] {
+        for i in self.z {
             let w = self.win[i];
             if !w.open { continue; }
-            g.rect(w.x - 1, w.y - 1, w.w + 2, w.h + 2, if i == self.top { ACC[self.acc] } else { 0x45475a });
+            g.rect(w.x - 1, w.y - 1, w.w + 2, w.h + 2, if Some(i) == self.top() { ACC[self.acc] } else { 0x45475a });
             g.rect(w.x, w.y, w.w, 32, 0x313244);
-            g.text(w.x + 12, w.y + 5, if i == 0 { b"Terminal" } else { b"Settings" }, 0xffffff);
+            g.text(w.x + 12, w.y + 5, APPS[i].as_bytes(), 0xffffff);
             g.text(w.x + w.w - 22, w.y + 5, b"x", RED);
-            if i == 0 { self.term(g, w, fs, t) } else { self.settings(g, w) }
+            match i { 0 => self.term(g, w, fs, t), 1 => self.settings(g, w), _ => self.tasks(g, w) }
         }
-        // kursor
-        for j in 0..16 { g.rect(self.mx, self.my + j, j * 2 / 3 + 2, 1, 0x000000); g.rect(self.mx + 1, self.my + j, j * 2 / 3, 1, 0xffffff); }
     }
     fn term(&self, g: &Gfx, w: Win, fs: &Fs, t: &Term) {
         g.rect(w.x, w.y + 32, w.w, w.h - 32, 0x11111b);
-        // salinan layar + baris input
         let mut v = Term { x: t.x, y: t.y, cells: t.cells };
         prompt(&mut v, fs);
         let line = &self.line[..self.len];
@@ -394,7 +453,7 @@ impl Ui {
         let (x, y) = (w.x + 170, w.y + 48);
         g.rect(w.x, w.y + 32, w.w, w.h - 32, bg);
         g.rect(w.x, w.y + 32, 150, w.h - 32, side);
-        for (i, c) in CATS.iter().enumerate() {
+        for (i, c) in ["Tampilan", "Layar", "Mouse", "Suara", "Sistem"].iter().enumerate() {
             let cy = w.y + 32 + i as i32 * 40;
             if i == self.cat { g.rect(w.x, cy, 150, 40, ACC[self.acc]); }
             g.text(w.x + 16, cy + 9, c.as_bytes(), if i == self.cat { 0x11111b } else { fg });
@@ -407,16 +466,53 @@ impl Ui {
             }
             1 => {
                 self.options(g, x, y, b"VSync", &["Nyala", "Mati"], !self.vsync as usize, fg);
-                g.text(x, y + 80, if self.mmio != 0 { b"Metode: vblank GPU Intel" } else { b"GPU tidak didukung: pembatas frame" }, fg);
-                num(g, x, y + 110, b"Lebar: ", g.w as u64, fg);
-                num(g, x, y + 140, b"Tinggi: ", g.h as u64, fg);
+                if self.mmio != 0 { self.options(g, x, y + 80, b"Kecerahan", &["25%", "50%", "75%", "100%"], self.bright, fg); }
+                else { g.text(x, y + 80, b"GPU tidak didukung", fg); }
+                num(g, x, y + 160, b"Lebar: ", g.w as u64, fg);
+                num(g, x, y + 190, b"Tinggi: ", g.h as u64, fg);
             }
             2 => self.options(g, x, y, b"Kecepatan pointer", &["Pelan", "Sedang", "Cepat"], self.speed as usize - 1, fg),
+            3 if self.audio.is_some() => self.options(g, x, y, b"Volume (klik = tes suara)", &["Pelan", "Sedang", "Keras"], self.vol, fg),
+            3 => { g.text(x, y, b"Audio HDA tidak ditemukan", fg); }
             _ => {
-                g.text(x, y, b"Kontol OS 0.2", fg);
+                g.text(x, y, b"Kontol OS 0.3", fg);
                 num(g, x, y + 30, b"RAM (MB): ", self.ram, fg);
                 g.text(x, y + 60, b"Kernel: Rust, x86_64", fg);
             }
+        }
+    }
+    fn tasks(&self, g: &Gfx, w: Win) {
+        g.rect(w.x, w.y + 32, w.w, w.h - 32, 0x1e1e2e);
+        let (x, y) = (w.x + 14, w.y + 40);
+        let mut name = [0u8; 48];
+        for (i, l) in (0x8000_0002u32..=0x8000_0004).enumerate() {
+            let r = unsafe { core::arch::x86_64::__cpuid(l) };
+            for (j, v) in [r.eax, r.ebx, r.ecx, r.edx].iter().enumerate() {
+                name[i * 16 + j * 4..i * 16 + j * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        }
+        for b in name.iter_mut() { if *b == 0 { *b = b' ' } }
+        g.text(x, y, &name, ACC[self.acc]);
+        for i in 0..smp::ONLINE.load(core::sync::atomic::Ordering::SeqCst) {
+            let cy = y + 28 + i as i32 * 24;
+            num(g, x, cy, b"CPU ", i as u64, FG);
+            g.rect(x + 70, cy + 5, 300, 12, 0x45475a);
+            g.rect(x + 70, cy + 5, self.load[i] as i32 * 3, 12, GREEN);
+            num(g, x + 384, cy, b"% ", self.load[i], FG);
+        }
+        num(g, x, y + 126, b"RAM total (MB): ", self.ram, FG);
+        num(g, x + 250, y + 126, b"Kernel (MB): ", self.kmem, FG);
+        num(g, x, y + 152, b"Frame/detik: ", self.fps, FG);
+        num(g, x + 250, y + 152, b"Frame (us): ", self.us, FG);
+        num(g, x, y + 178, b"Uptime (detik): ", self.up, FG);
+        g.text(x, y + 204, if self.mmio != 0 { b"iGPU: Intel Ivy Bridge" } else { b"iGPU: framebuffer saja" }, FG);
+        g.text(x + 250, y + 204, if self.audio.is_some() { b"Audio: HDA aktif" } else { b"Audio: tidak ada" }, FG);
+        g.text(x, y + 240, b"Aplikasi", ACC[self.acc]);
+        for (i, a) in APPS.iter().enumerate() {
+            let ay = w.y + 362 + i as i32 * 28;
+            g.text(x, ay, a.as_bytes(), FG);
+            g.text(x + 180, ay, if self.win[i].open { b"berjalan" } else { b"tertutup" }, FG);
+            if self.win[i].open { g.rect(w.x + w.w - 100, ay - 1, 80, 24, 0x585b70); g.text(w.x + w.w - 88, ay, b"Akhiri", 0xffffff); }
         }
     }
 }
@@ -437,13 +533,22 @@ fn prompt(t: &mut Term, fs: &Fs) {
 extern "C" fn kmain(mbi: usize) -> ! {
     let (t, fs) = unsafe { (&mut *addr_of_mut!(TERM), &mut *addr_of_mut!(FS)) };
     let mut g = Gfx { fb: 0, pitch: 0, w: 0, h: 0 };
-    let mut ram = 0;
+    let (mut ram, mut rsdp) = (0u64, 0);
     let mut p = mbi + 8;
     loop {
         let (ty, size) = unsafe { (read_unaligned(p as *const u32), read_unaligned((p + 4) as *const u32) as usize) };
         if ty == 0 { break; }
         unsafe {
-            if ty == 4 { ram = read_unaligned((p + 12) as *const u32) as u64 / 1024 + 1; }
+            if ty == 14 && rsdp == 0 || ty == 15 { rsdp = p + 8; }
+            // peta memori lengkap: jumlahkan semua region RAM (tipe 1)
+            if ty == 6 {
+                let es = read_unaligned((p + 8) as *const u32) as usize;
+                let mut e = p + 16;
+                while es > 0 && e + es <= p + size {
+                    if read_unaligned((e + 16) as *const u32) == 1 { ram += read_unaligned((e + 8) as *const u64); }
+                    e += es;
+                }
+            }
             if ty == 8 && *((p + 28) as *const u8) == 32 {
                 g.fb = read_unaligned((p + 8) as *const u64) as usize;
                 g.pitch = read_unaligned((p + 16) as *const u32) as usize;
@@ -454,21 +559,27 @@ extern "C" fn kmain(mbi: usize) -> ! {
         p += (size + 7) & !7;
     }
     if g.fb == 0 { loop { unsafe { asm!("hlt") } } }
-    unsafe { write_combine(g.fb, g.pitch * g.h as usize) }
+    let khz = tsc_khz();
+    unsafe { write_combine(g.fb, g.pitch * g.h as usize); smp::start(rsdp, khz) }
     mouse_init();
     fs.create(b"home", true);
     t.print(b"Kontol OS - ketik 'help'\n", GREEN);
-    let mmio = intel_mmio();
-    let mut u = Ui { win: [Win { x: 40, y: 40, w: 638, h: 440, open: true }, Win { x: 340, y: 240, w: 560, h: 380, open: false }],
-        top: 0, mx: g.w / 2, my: g.h / 2, drag: None, cat: 0, wall: 0, acc: 0, light: false, speed: 2, vsync: true,
-        mmio, ram, line: [0; 64], len: 0, last: [0; 64], llen: 0 };
+    extern "C" { static kernel_end: u8; }
+    let kmem = (unsafe { core::ptr::addr_of!(kernel_end) } as u64 - 0x100000) >> 20;
+    let w = |x, y, w, h, open| Win { x, y, w, h, open };
+    let mut u = Ui { win: [w(20, 20, 638, 440, true), w(340, 200, 560, 380, false), w(250, 60, 520, 480, false)], z: [2, 1, 0],
+        mx: g.w / 2, my: g.h / 2, drag: None, cat: 0, wall: 0, acc: 0, light: false, speed: 2, vsync: true,
+        mmio: intel_mmio(), ram: (ram + (1 << 20) - 1) >> 20, kmem, audio: find_audio(), vol: 1, bright: 3, stop_at: 0, khz,
+        up: 0, fps: 0, frames: 0, us: 0, load: [0; smp::MAX], line: [0; 64], len: 0, last: [0; 64], llen: 0 };
     let (mut shift, mut caps, mut down, mut dirty) = (false, false, false, true);
-    let (mut pkt, mut n, mut frame) = ([0u8; 3], 0, 0u64);
+    let (mut pkt, mut n, mut second) = ([0u8; 3], 0, tsc());
+    let (mut shown, mut bsp) = ((0, 0), 0u64);
     loop {
         for _ in 0..64 {
             let st = inb(0x64);
             if st & 1 == 0 { break; }
             let b = inb(0x60);
+            let t0 = tsc();
             if st & 0x20 != 0 {
                 if n == 0 && b & 8 == 0 { continue; }
                 pkt[n] = b; n += 1;
@@ -479,21 +590,22 @@ extern "C" fn kmain(mbi: usize) -> ! {
                 u.mx = (u.mx + dx * u.speed / 2).clamp(0, g.w - 1);
                 u.my = (u.my - dy * u.speed / 2).clamp(0, g.h - 1);
                 let press = pkt[0] & 1 != 0;
-                if press && !down { u.click(&g); }
+                if press && !down { u.click(&g); dirty = true; }
                 if !press { u.drag = None; }
                 down = press;
-                if let Some((ox, oy)) = u.drag { let w = &mut u.win[u.top]; w.x = u.mx - ox; w.y = (u.my - oy).clamp(0, g.h - 72); }
-                dirty = true;
+                if let (Some((ox, oy)), Some(i)) = (u.drag, u.top()) {
+                    let (x, y) = (u.mx - ox, (u.my - oy).clamp(0, g.h - 72));
+                    if (x, y) != (u.win[i].x, u.win[i].y) { u.win[i].x = x; u.win[i].y = y; dirty = true; }
+                }
             } else {
                 let c = decode(b, &mut shift, &mut caps);
                 if c == 0 { continue; }
                 dirty = true;
-                if c == 0x13 { u.open(0) }
-                else if c == 0x14 { u.open(1) }
-                else if u.top == 1 && u.win[1].open {
-                    match c { 0x11 => u.cat = (u.cat + 3) % 4, 0x12 => u.cat = (u.cat + 1) % 4, 27 => { u.win[1].open = false; u.top = 0 } _ => {} }
-                } else if u.win[0].open {
-                    match c {
+                if (0x13..=0x15).contains(&c) { u.open((c - 0x13) as usize) }
+                else if let Some(top) = u.top() {
+                    if c == 27 { u.win[top].open = false }
+                    else if top == 1 { match c { 0x11 => u.cat = (u.cat + 4) % 5, 0x12 => u.cat = (u.cat + 1) % 5, _ => {} } }
+                    else if top == 0 { match c {
                         b'\n' => {
                             let (line, len) = (u.line, u.len);
                             prompt(t, fs); t.print(&line[..len], FG); t.newline();
@@ -505,19 +617,36 @@ extern "C" fn kmain(mbi: usize) -> ! {
                         0x11 => { u.line = u.last; u.len = u.llen; }
                         32..=126 if u.len < 60 => { u.line[u.len] = c; u.len += 1; }
                         _ => {}
-                    }
+                    }}
                 }
             }
+            bsp += tsc() - t0;
+        }
+        if u.stop_at != 0 && tsc() > u.stop_at { if let Some(a) = &u.audio { a.stop() } u.stop_at = 0; }
+        if tsc() - second > khz * 1000 {
+            use core::sync::atomic::Ordering::SeqCst;
+            for i in 0..smp::MAX {
+                let busy = smp::CORES[i].busy.swap(0, SeqCst) + if i == 0 { core::mem::take(&mut bsp) } else { 0 };
+                u.load[i] = (busy * 100 / (tsc() - second)).min(100);
+            }
+            u.fps = core::mem::take(&mut u.frames);
+            u.up += 1; second = tsc();
+            if u.win[2].open { dirty = true; }
         }
         if dirty {
+            let t0 = tsc();
             u.draw(&g, fs, t);
-            if u.vsync {
-                if u.mmio != 0 { if !vblank(u.mmio) { u.mmio = 0; } }
-                else { while tsc() - frame < 25_000_000 { core::hint::spin_loop() } }
-            }
-            frame = tsc();
+            bsp += tsc() - t0;
+            if u.vsync && u.mmio != 0 { vblank(u.mmio); }
             g.present();
+            u.us = (tsc() - t0) * 1000 / khz;
+            u.frames += 1;
+            shown = (u.mx, u.my);
+            g.cursor(shown, shown);
             dirty = false;
+        } else if shown != (u.mx, u.my) {
+            g.cursor(shown, (u.mx, u.my));
+            shown = (u.mx, u.my);
         }
         core::hint::spin_loop();
     }
