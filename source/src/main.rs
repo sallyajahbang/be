@@ -19,6 +19,7 @@ mod tasks;
 mod theme;
 mod ui;
 mod smp;
+mod overlay;
 mod settings;
 mod blt;
 mod idle;
@@ -316,6 +317,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 dirty = true;
             }
         }
+        dirty |= overlay::tick(d.now);
         if mouse.idle(tsc()) && d.animating() { dirty = true }
         // With vsync, wait (without blocking input) for the last frame to be shown.
         if (dirty || moved) && mouse.idle(tsc()) && c.ready() {

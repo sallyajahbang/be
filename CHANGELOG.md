@@ -1,3 +1,9 @@
+# SallyOS 0.11
+
+- Eksperimental: tes overlay video Ivy Bridge (Settings, Display, Video). Animasi
+  YUV 320x180 diperbesar oleh hardware layar selama 10 detik.
+- Belum ada decode video maupun 3D. Belum diuji di hardware asli.
+
 # SallyOS 0.10
 
 - Perbaikan: hang saat pindah ke mode balanced/saver.

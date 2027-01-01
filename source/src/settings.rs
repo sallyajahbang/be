@@ -4,7 +4,7 @@ use crate::gfx::*;
 use crate::icons;
 use crate::theme::*;
 use crate::ui::*;
-use crate::{blt, power, smp};
+use crate::{blt, overlay, power, smp};
 
 const PAGES: [(&[u8], usize); 4] = [(b"Display", icons::DISPLAY), (b"Power", icons::CLOCK), (b"Processor", icons::CPU), (b"About", icons::INFO)];
 const SIDE: usize = 150;
@@ -15,7 +15,7 @@ fn choice(r: Rect, k: usize) -> Rect { (r.0 + SIDE + 16 + k * 112, r.1 + 52, 106
 
 fn choices(page: usize) -> &'static [(&'static [u8], usize)] {
     match page {
-        0 => &[(b"GPU 2D", icons::GPU), (b"CPU", icons::CPU)],
+        0 => &[(b"GPU 2D", icons::GPU), (b"CPU", icons::CPU), (b"Video", icons::VIDEO)],
         1 => &[(b"Max", icons::CHECK), (b"Balanced", icons::CHECK), (b"Saver", icons::CHECK)],
         2 => &[(b"Multi", icons::APPS), (b"Single", icons::CPU)],
         _ => &[(b"Restart", icons::RESTORE)],
@@ -40,7 +40,7 @@ pub fn draw(d: &Desktop, c: &mut Canvas, r: Rect) {
         c.text(t.0 + 40, t.1 + 7, t.0 + t.2, name, ON_SURFACE);
     }
     let (x, end) = (r.0 + SIDE + 16, r.0 + r.2 - 10);
-    let heading: &[u8] = match d.page { 0 => b"Screen copy", 1 => b"Power mode", 2 => b"Cores", _ => b"SallyOS 0.10" };
+    let heading: &[u8] = match d.page { 0 => b"Screen copy", 1 => b"Power mode", 2 => b"Cores", _ => b"SallyOS 0.11" };
     c.text(x, r.1 + 18, end, heading, ON_SURFACE);
     for (k, &(label, icon)) in choices(d.page).iter().enumerate() {
         button(c, choice(r, k), icon, label, selected(d.page) == k);
@@ -53,7 +53,7 @@ pub fn draw(d: &Desktop, c: &mut Canvas, r: Rect) {
             Text::new().n(c.w as u32).s(b" x ").n(c.h as u32).s(b", ").s(d.display.as_bytes()),
             Text::new().s(b"VSync  ").s(d.vsync.as_bytes()),
             Text::new().s(if !blt::present() { b"GPU copy needs Ivy Bridge" } else if blt::failed() { b"GPU copy failed, using CPU" } else if blt::active() { b"GPU copy is on" } else { b"GPU copy is experimental" }),
-            Text::new(),
+            Text::new().s(overlay::status()),
         ],
         1 => [
             value(b"CPU  ", s.mhz, b" MHz"),
@@ -82,7 +82,8 @@ pub fn click(page: &mut usize, r: Rect, m: (usize, usize)) {
     let Some(k) = (0..choices(*page).len()).find(|&k| hit(m, choice(r, k))) else { return };
     match (*page, k) {
         (0, 0) => blt::request(),
-        (0, _) => blt::off(),
+        (0, 1) => blt::off(),
+        (0, _) => overlay::request(),
         (1, _) => { if k as u8 == power::SAVER { blt::off() } power::set(k as u8) }
         (2, _) => smp::set_enabled(k == 0),
         _ => crate::reboot(),

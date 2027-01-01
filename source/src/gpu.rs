@@ -124,6 +124,7 @@ pub unsafe fn native(old: Mode, spare: bool) -> Mode {
         if !(1024..=1600).contains(&w) || !(600..=900).contains(&h) { return fail(old, "firmware (odd panel size)") }
 
         crate::blt::attach(mmio, id >> 16);
+        crate::overlay::attach(mmio, id >> 16, pipe, w, h);
         let surf = rd(plane + 0x1c) & !0xfff;
         if aperture + surf != old.fb { return fail(old, "firmware (unexpected framebuffer)") }
         let ctrl = rd(plane);

@@ -97,7 +97,7 @@ impl Desktop {
     pub fn new(mut shell: Shell, w: usize, h: usize) -> Desktop {
         for name in FOLDERS { let _ = shell.fs.create(shell.cwd, name, true); }
         let mut term = Term::new(SIZE[TERM].0.min(w) - 24);
-        term.print(b"SallyOS 0.10", PURPLE);
+        term.print(b"SallyOS 0.11", PURPLE);
         term.print(b"  type help\n", DIM);
         shell.prompt(&mut term);
         let files = Files::new(shell.fs, shell.cwd);
