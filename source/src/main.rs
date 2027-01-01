@@ -12,6 +12,12 @@ mod ps2;
 mod desktop;
 mod video;
 mod gpu;
+mod files;
+mod icons;
+mod sys;
+mod tasks;
+mod theme;
+mod ui;
 
 // Multiboot2 header + entry point. GRUB enters in 32-bit mode (BIOS or EFI).
 global_asm!(
@@ -33,7 +39,7 @@ mb_end:
 
 .section .bss
 .align 16
-stack_bottom: .skip 65536
+stack_bottom: .skip 262144
 stack_top:
 
 .section .text
@@ -67,7 +73,7 @@ pub fn reboot() -> ! {
 }
 
 #[derive(Clone, Copy)]
-pub enum Key { Char(u8), Enter, Back, Del, Tab, Left, Right, Up, Down, Home, End, ClearScreen, Cancel, F(u8), Switch, CloseWindow }
+pub enum Key { Char(u8), Enter, Back, Del, Tab, Left, Right, Up, Down, Home, End, ClearScreen, Cancel, Cut, Paste, Esc, F(u8), Switch, CloseWindow, Minimize, Maximize }
 
 // Scancode set 1, layout US.
 const LOWER: &[u8; 58] = b"\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
@@ -106,6 +112,9 @@ impl Kbd {
             0x0f => Key::Tab,
             0x3e if self.alt => Key::CloseWindow,
             0x3b..=0x3d => Key::F(code - 0x3b),
+            0x01 => Key::Esc,
+            0x43 => Key::Minimize, // F9
+            0x57 => Key::Maximize, // F11
             0x4b => Key::Left,
             0x4d => Key::Right,
             0x48 => Key::Up,
@@ -118,7 +127,7 @@ impl Kbd {
                 let low = *LOWER.get(code as usize)?;
                 if low == 0 { return None }
                 if self.ctrl {
-                    return match low { b'l' => Some(Key::ClearScreen), b'c' => Some(Key::Cancel), _ => None };
+                    return match low { b'l' => Some(Key::ClearScreen), b'c' => Some(Key::Cancel), b'x' => Some(Key::Cut), b'v' => Some(Key::Paste), _ => None };
                 }
                 let mut upper = self.shift != 0;
                 if low.is_ascii_lowercase() { upper ^= self.caps }
@@ -143,14 +152,14 @@ fn splash(c: &mut gfx::Canvas) {
         let ms = ps2::millis().wrapping_sub(start);
         let t = (ms * 256 / 700).min(256);
         let ease = (256 - (256 - t) * (256 - t) / 256) as usize;
-        c.rect(0, 0, c.w, c.h, 0x11111a);
+        c.rect(0, 0, c.w, c.h, theme::SURFACE);
         c.begin_layer((0, 0, 72, 22));
-        c.rect(0, 0, 72, 22, 0x11111a);
-        c.text(4, 0, 72, b"SallyOS", 0xc678dd);
+        c.rect(0, 0, 72, 22, theme::SURFACE);
+        c.text(4, 0, 72, b"SallyOS", theme::ACCENT);
         let (w, h) = (144 + ease * 144 / 256, 44 + ease * 44 / 256);
-        c.end_layer((0, 0, 72, 22), ((c.w - w) / 2, c.h / 2 - h, w, h), ease as u32);
-        c.rect(c.w / 2 - 100, c.h / 2 + 30, 200, 4, 0x2a2e42);
-        c.rect(c.w / 2 - 100, c.h / 2 + 30, (ms as usize / 8).min(200), 4, 0x7aa2f7);
+        c.end_layer((0, 0, 72, 22), ((c.w - w) / 2, c.h / 2 - h, w, h), ease as u32, 0);
+        c.rect(c.w / 2 - 100, c.h / 2 + 30, 200, 4, theme::HIGHEST);
+        c.rect(c.w / 2 - 100, c.h / 2 + 30, (ms as usize / 8).min(200), 4, 0xc4374d);
         c.present();
         if ms >= 1700 { return }
     }
@@ -211,8 +220,9 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
 
     let shell = shell::Shell::new(unsafe { &mut *addr_of_mut!(FS) });
     let mut d = desktop::Desktop::new(shell, c.w, c.h);
-    d.stats.ram_mb = (ram_kb + 512) / 1024;
-    d.stats.kernel_kb = (core::ptr::addr_of!(_end) as u32 - 0x100000) / 1024;
+    d.stats.hw = sys::Info::detect();
+    d.stats.hw.ram_mb = (ram_kb + 512) / 1024;
+    d.stats.hw.kernel_kb = (core::ptr::addr_of!(_end) as u32 - 0x100000) / 1024;
     d.display = display;
     splash(&mut c);
     ps2::init_mouse();
@@ -225,6 +235,14 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     let mut moved = true;
     let (mut dirty, mut busy, mut start, mut polls) = (true, 0u64, tsc(), 0u32);
     d.stats.time = ps2::time();
+    // Frames drawn and cycles spent on them in the current second.
+    let (mut frames, mut spent) = (0u32, 0u64);
+    // TSC cycles per microsecond, measured over one millisecond.
+    let per_us = {
+        let a = tsc();
+        ps2::delay_ms(5);
+        (((tsc() - a) as u32) / 5000).max(1)
+    };
     loop {
         let t0 = tsc();
         d.now = ps2::millis();
@@ -233,9 +251,8 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
             if status & 1 == 0 { break }
             let byte = unsafe { inb(0x60) };
             if status & 0x20 != 0 {
-                if let Some((dx, dy, left)) = mouse.feed(byte, tsc()) {
-                    // `uptime` gives a coarse double-click window of one second.
-                    dirty |= d.pointer(dx, dy, left, d.stats.uptime);
+                if let Some((dx, dy, buttons)) = mouse.feed(byte, tsc()) {
+                    dirty |= d.pointer(dx, dy, buttons);
                     moved = true;
                 }
             } else if let Some(key) = kbd.decode(byte) {
@@ -252,6 +269,11 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 d.stats.load = ((busy >> 16) as u32 * 100) / ((total >> 16) as u32).max(1);
                 d.stats.uptime += 1;
                 d.stats.time = now;
+                d.stats.fps = frames;
+                // Scaled down to 32 bits: 64-bit division needs extra runtime code.
+                d.stats.frame_us = if frames == 0 { 0 } else { ((spent >> 6) as u32 / frames) / (per_us >> 6).max(1) };
+                d.stats.record();
+                (frames, spent) = (0, 0);
                 busy = 0;
                 start = tsc();
                 dirty = true;
@@ -260,8 +282,11 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
         if mouse.idle(tsc()) && d.animating() { dirty = true }
         if (dirty || moved) && mouse.idle(tsc()) {
             if dirty {
+                let from = tsc();
                 d.render(&mut c);
                 c.present();
+                frames += 1;
+                spent += tsc() - from;
             }
             c.cursor(d.mouse);
             dirty = false;

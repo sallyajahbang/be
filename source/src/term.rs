@@ -2,16 +2,17 @@
 use crate::gfx::*;
 
 const COLS: usize = 160;
-pub const ROWS: usize = 20;
+/// Lines kept; the window shows the last ones that fit.
+pub const ROWS: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Row { ch: [u8; COLS], col: [u8; COLS], len: usize, px: usize }
 const EMPTY: Row = Row { ch: [0; COLS], col: [0; COLS], len: 0, px: 0 };
 
-pub struct Term { grid: [Row; ROWS], cur: usize, cursor: Option<(usize, usize)>, pub width: usize }
+pub struct Term { grid: [Row; ROWS], cur: usize, cursor: Option<(usize, usize)>, pub width: usize, pub visible: usize }
 
 impl Term {
-    pub fn new(width: usize) -> Term { Term { grid: [EMPTY; ROWS], cur: 0, cursor: None, width } }
+    pub fn new(width: usize) -> Term { Term { grid: [EMPTY; ROWS], cur: 0, cursor: None, width, visible: 20 } }
 
     pub fn clear(&mut self) {
         self.grid = [EMPTY; ROWS];
@@ -74,12 +75,15 @@ impl Term {
     }
 
     pub fn render(&self, c: &mut Canvas, x: usize, y: usize) {
-        for (i, r) in self.grid.iter().enumerate() {
+        let first = (self.cur + 1).saturating_sub(self.visible);
+        for (i, r) in self.grid.iter().skip(first).take(self.visible).enumerate() {
             let mut px = x;
             for k in 0..r.len {
                 px = c.text(px, y + i * LH, x + self.width, &r.ch[k..k + 1], PALETTE[r.col[k] as usize]);
             }
         }
-        if let Some((row, px)) = self.cursor { c.rect(x + px, y + row * LH + 2, 2, LH - 4, 0x7aa2f7) }
+        if let Some((row, px)) = self.cursor {
+            if row >= first && row - first < self.visible { c.rect(x + px, y + (row - first) * LH + 2, 2, LH - 4, crate::theme::ACCENT) }
+        }
     }
 }

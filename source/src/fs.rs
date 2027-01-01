@@ -7,14 +7,20 @@ pub const ROOT: usize = 0;
 #[derive(Clone, Copy)]
 pub struct Node {
     pub used: bool, pub dir: bool, pub parent: usize,
+    /// Changes every time the slot is reused, so old references can be detected.
+    pub gen: u32,
     nlen: usize, name: [u8; NAME],
     pub len: usize, pub data: [u8; DATA],
 }
-const FREE: Node = Node { used: false, dir: false, parent: 0, nlen: 0, name: [0; NAME], len: 0, data: [0; DATA] };
+const FREE: Node = Node { used: false, dir: false, parent: 0, gen: 0, nlen: 0, name: [0; NAME], len: 0, data: [0; DATA] };
 
 pub struct Fs { pub n: [Node; NODES] }
 
 pub type R<T> = Result<T, &'static str>;
+
+/// A node slot plus its generation.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Ref(pub usize, pub u32);
 
 impl Fs {
     pub const fn new() -> Fs { Fs { n: [FREE; NODES] } }
@@ -23,6 +29,13 @@ impl Fs {
         self.n[ROOT].used = true;
         self.n[ROOT].dir = true;
     }
+
+    pub fn handle(&self, i: usize) -> Ref { Ref(i, self.n[i].gen) }
+
+    /// The node index, if the referenced file or folder still exists.
+    pub fn get(&self, r: Ref) -> Option<usize> { (self.n[r.0].used && self.n[r.0].gen == r.1).then_some(r.0) }
+
+    pub fn child(&self, dir: usize, name: &[u8]) -> Option<usize> { self.children(dir).find(|&i| self.name(i) == name) }
 
     pub fn name(&self, i: usize) -> &[u8] { &self.n[i].name[..self.n[i].nlen] }
 
@@ -76,6 +89,7 @@ impl Fs {
         if self.children(parent).any(|i| self.name(i) == name) { return Err("already exists") }
         let i = (1..NODES).find(|&i| !self.n[i].used).ok_or("filesystem full")?;
         self.n[i].used = true;
+        self.n[i].gen = self.n[i].gen.wrapping_add(1);
         self.n[i].dir = dir;
         self.n[i].parent = parent;
         self.n[i].len = 0;
@@ -147,8 +161,8 @@ impl Fs {
 
     fn copy_into(&mut self, src: usize, dst: usize) -> R<()> {
         let len = self.n[src].len;
-        let data = self.n[src].data;
-        self.n[dst].data = data;
+        // Byte by byte: a 4 KB temporary per level would eat the stack on deep folders.
+        for k in 0..len { self.n[dst].data[k] = self.n[src].data[k] }
         self.n[dst].len = len;
         for c in 1..NODES {
             if self.n[c].used && self.n[c].parent == src {

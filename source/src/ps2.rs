@@ -69,8 +69,8 @@ impl Mouse {
     /// True between packets, when it is safe to spend time drawing.
     pub fn idle(&self, now: u64) -> bool { self.n == 0 || now - self.last > STALE }
 
-    /// Returns (dx, dy, left button) once a full packet arrives.
-    pub fn feed(&mut self, b: u8, now: u64) -> Option<(i32, i32, bool)> {
+    /// Returns (dx, dy, buttons) once a full packet arrives; bit 0 left, bit 1 right.
+    pub fn feed(&mut self, b: u8, now: u64) -> Option<(i32, i32, u8)> {
         // A long gap means a byte was lost: start over instead of staying shifted.
         if now - self.last > STALE { self.n = 0 }
         self.last = now;
@@ -84,7 +84,7 @@ impl Mouse {
         let dy = y as i32 - if f & 0x20 != 0 { 256 } else { 0 };
         // Gentle acceleration: precise when slow, quicker when swiping.
         let speed = |d: i32| if d.abs() > 6 { d * 2 - 6 * d.signum() } else { d };
-        Some((speed(dx), -speed(dy), f & 1 != 0))
+        Some((speed(dx), -speed(dy), f & 3))
     }
 }
 

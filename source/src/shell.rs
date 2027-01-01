@@ -160,7 +160,6 @@ impl Shell {
             Key::Tab => self.complete(t),
             Key::ClearScreen => { t.clear(); let l = self.line; let c = self.cur; self.prompt(t); self.line = l; self.cur = c; }
             Key::Cancel => { self.draw(t, false); t.print(b"^C\n", DIM); return self.prompt(t) }
-            Key::F(_) | Key::Switch | Key::CloseWindow => {}
             Key::Enter => {
                 self.draw(t, false);
                 t.newline();
@@ -172,6 +171,7 @@ impl Shell {
                 }
                 return self.prompt(t);
             }
+            _ => {}
         }
         self.draw(t, true);
     }
