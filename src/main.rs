@@ -8,7 +8,7 @@ global_asm!(r#"
 .balign 8
 mb: .long 0xe85250d6, 0, mbe-mb, -(0xe85250d6 + (mbe-mb))
 .short 5, 0
-.long 20, 1024, 768, 32
+.long 20, 1366, 768, 32
 .balign 8
 .short 0, 0
 .long 8
@@ -96,7 +96,7 @@ const CATS: [&str; 4] = ["Tampilan", "Layar", "Mouse", "Sistem"];
 
 static mut BACK: [u32; 1920 * 1080] = [0; 1920 * 1080];
 
-struct Gfx { fb: usize, pitch: usize, w: i32, h: i32 }
+struct Gfx { fb: usize, pitch: usize, w: i32, h: i32, bytes: usize }
 impl Gfx {
     fn buf(&self) -> &'static mut [u32; 1920 * 1080] { unsafe { &mut *addr_of_mut!(BACK) } }
     fn rect(&self, x: i32, y: i32, w: i32, h: i32, c: u32) {
@@ -123,11 +123,11 @@ impl Gfx {
         for &ch in s { x += self.glyph(UI, 18, 22, x, y, ch, c); }
         x
     }
-    fn present(&self) { smp::copy(self.buf().as_ptr() as usize, self.fb, self.pitch, self.w as usize, self.h as usize) }
+    fn present(&self) { smp::copy(self.buf().as_ptr() as usize, self.fb, self.pitch, self.w as usize, self.h as usize, self.bytes) }
     // kursor digambar langsung ke layar; area lama dipulihkan dari back buffer
     fn cursor(&self, old: (i32, i32), new: (i32, i32)) {
         let put = |x: i32, y: i32, c: u32| if x >= 0 && y >= 0 && x < self.w && y < self.h {
-            unsafe { core::ptr::write_volatile((self.fb + y as usize * self.pitch + x as usize * 4) as *mut u32, c) }
+            for k in 0..self.bytes { unsafe { core::ptr::write_volatile((self.fb + y as usize * self.pitch + x as usize * self.bytes + k) as *mut u8, (c >> (k * 8)) as u8) } }
         };
         for j in 0..16 { for i in 0..13 {
             let (x, y) = (old.0 + i, old.1 + j);
@@ -262,7 +262,8 @@ fn mouse_init() {
     wait_in(); outb(0x64, 0x20); wait_out();
     let c = inb(0x60) & !0x20;
     wait_in(); outb(0x64, 0x60); wait_in(); outb(0x60, c);
-    mouse_cmd(0xf6); mouse_cmd(0xf3); mouse_cmd(200); mouse_cmd(0xf4);
+    mouse_cmd(0xf6); mouse_cmd(0xf4);
+    for _ in 0..100000 { if inb(0x64) & 1 != 0 { inb(0x60); } }
 }
 
 fn decode(s: u8, shift: &mut bool, caps: &mut bool) -> u8 {
@@ -532,7 +533,7 @@ fn prompt(t: &mut Term, fs: &Fs) {
 #[no_mangle]
 extern "C" fn kmain(mbi: usize) -> ! {
     let (t, fs) = unsafe { (&mut *addr_of_mut!(TERM), &mut *addr_of_mut!(FS)) };
-    let mut g = Gfx { fb: 0, pitch: 0, w: 0, h: 0 };
+    let mut g = Gfx { fb: 0, pitch: 0, w: 0, h: 0, bytes: 4 };
     let (mut ram, mut rsdp) = (0u64, 0);
     let mut p = mbi + 8;
     loop {
@@ -549,7 +550,8 @@ extern "C" fn kmain(mbi: usize) -> ! {
                     e += es;
                 }
             }
-            if ty == 8 && *((p + 28) as *const u8) == 32 {
+            if ty == 8 && matches!(*((p + 28) as *const u8), 24 | 32) {
+                g.bytes = *((p + 28) as *const u8) as usize / 8;
                 g.fb = read_unaligned((p + 8) as *const u64) as usize;
                 g.pitch = read_unaligned((p + 16) as *const u32) as usize;
                 g.w = read_unaligned((p + 20) as *const u32).min(1920) as i32;
@@ -574,6 +576,7 @@ extern "C" fn kmain(mbi: usize) -> ! {
     let (mut shift, mut caps, mut down, mut dirty) = (false, false, false, true);
     let (mut pkt, mut n, mut second) = ([0u8; 3], 0, tsc());
     let (mut shown, mut bsp) = ((0, 0), 0u64);
+    let (mut last_byte, mut rx, mut ry) = (0u64, 0i32, 0i32);
     loop {
         for _ in 0..64 {
             let st = inb(0x64);
@@ -581,14 +584,21 @@ extern "C" fn kmain(mbi: usize) -> ! {
             let b = inb(0x60);
             let t0 = tsc();
             if st & 0x20 != 0 {
-                if n == 0 && b & 8 == 0 { continue; }
+                // jeda antar byte terlalu lama = paket terpotong, mulai ulang
+                if t0 - last_byte > khz * 50 { n = 0; }
+                last_byte = t0;
+                // byte pertama: bit 3 wajib 1, bit overflow wajib 0
+                if n == 0 && b & 0xc8 != 0x08 { continue; }
                 pkt[n] = b; n += 1;
                 if n < 3 { continue; }
                 n = 0;
                 let dx = pkt[1] as i32 - ((pkt[0] as i32) << 4 & 0x100);
                 let dy = pkt[2] as i32 - ((pkt[0] as i32) << 3 & 0x100);
-                u.mx = (u.mx + dx * u.speed / 2).clamp(0, g.w - 1);
-                u.my = (u.my - dy * u.speed / 2).clamp(0, g.h - 1);
+                // sisa pembagian disimpan supaya gerakan halus
+                rx += dx * u.speed; ry += dy * u.speed;
+                u.mx = (u.mx + rx / 2).clamp(0, g.w - 1);
+                u.my = (u.my - ry / 2).clamp(0, g.h - 1);
+                rx %= 2; ry %= 2;
                 let press = pkt[0] & 1 != 0;
                 if press && !down { u.click(&g); dirty = true; }
                 if !press { u.drag = None; }

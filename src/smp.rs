@@ -61,23 +61,27 @@ pub static CORES: [Core; MAX] = [C; MAX];
 pub static ONLINE: AtomicUsize = AtomicUsize::new(1);
 static GEN: AtomicUsize = AtomicUsize::new(0);
 static DONE: AtomicUsize = AtomicUsize::new(0);
-static JOB: [AtomicUsize; 5] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+static JOB: [AtomicUsize; 6] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 static mut STACKS: [[u128; 1024]; MAX] = [[0; 1024]; MAX];
 
 pub fn tsc() -> u64 { unsafe { core::arch::x86_64::_rdtsc() } }
 
 fn band(i: usize) {
-    let [src, dst, pitch, w, h] = [0, 1, 2, 3, 4].map(|k| JOB[k].load(SeqCst));
+    let [src, dst, pitch, w, h, bytes] = [0, 1, 2, 3, 4, 5].map(|k| JOB[k].load(SeqCst));
     let n = ONLINE.load(SeqCst);
     let t = tsc();
     for y in h * i / n..h * (i + 1) / n {
-        unsafe { asm!("rep movsd", inout("rcx") w => _, inout("rsi") src + y * w * 4 => _, inout("rdi") dst + y * pitch => _) }
+        if bytes == 4 {
+            unsafe { asm!("rep movsd", inout("rcx") w => _, inout("rsi") src + y * w * 4 => _, inout("rdi") dst + y * pitch => _) }
+        } else {
+            for x in 0..w { unsafe { core::ptr::copy_nonoverlapping((src + (y * w + x) * 4) as *const u8, (dst + y * pitch + x * 3) as *mut u8, 3) } }
+        }
     }
     CORES[i].busy.fetch_add(tsc() - t, SeqCst);
     CORES[i].jobs.fetch_add(1, SeqCst);
 }
-pub fn copy(src: usize, dst: usize, pitch: usize, w: usize, h: usize) {
-    for (k, v) in [src, dst, pitch, w, h].into_iter().enumerate() { JOB[k].store(v, SeqCst); }
+pub fn copy(src: usize, dst: usize, pitch: usize, w: usize, h: usize, bytes: usize) {
+    for (k, v) in [src, dst, pitch, w, h, bytes].into_iter().enumerate() { JOB[k].store(v, SeqCst); }
     DONE.store(0, SeqCst);
     GEN.fetch_add(1, SeqCst);
     band(0);
