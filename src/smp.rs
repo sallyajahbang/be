@@ -90,6 +90,7 @@ pub fn copy(src: usize, dst: usize, pitch: usize, w: usize, h: usize, bytes: usi
 
 #[no_mangle]
 extern "C" fn ap_main() -> ! {
+    unsafe { crate::idt::load() }
     crate::set_pat();
     let i = ONLINE.load(SeqCst);
     CORES[i].apic.store(unsafe { __cpuid(1) }.ebx >> 24, SeqCst);

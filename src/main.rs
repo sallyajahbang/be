@@ -65,8 +65,9 @@ long_mode:
   call kmain
 .balign 8
 gdt: .quad 0, 0x00af9a000000ffff, 0x00cf92000000ffff
+.global gdtr
 gdtr: .short 23
-.long gdt
+.quad gdt
 .section .bss
 .balign 4096
 .global p4
@@ -79,6 +80,9 @@ stack_top:
 
 
 mod hda;
+mod idt;
+mod input;
+mod shell;
 mod smp;
 static UI: &[u8] = include_bytes!("ui.bin");
 static MONO: &[u8] = include_bytes!("mono.bin");
@@ -89,10 +93,9 @@ const YELLOW: u32 = 0xf9e2af;
 const FG: u32 = 0xcdd6f4;
 const COLS: usize = 70;
 const ROWS: usize = 20;
-const CMDS: [&str; 12] = ["help","ls","cd","pwd","mkdir","touch","cat","write","rm","clear","about","reboot"];
 const WALL: [u32; 4] = [0x1e3a5f, 0x3b2a55, 0x14463c, 0x4a2a2a];
 const ACC: [u32; 4] = [0x89b4fa, 0xcba6f7, 0xa6e3a1, 0xfab387];
-const CATS: [&str; 4] = ["Tampilan", "Layar", "Mouse", "Sistem"];
+const CATS: [&str; 5] = ["Appearance", "Display", "Mouse", "Sound", "System"];
 
 static mut BACK: [u32; 1920 * 1080] = [0; 1920 * 1080];
 
@@ -177,6 +180,29 @@ impl Fs {
         n.used = true; n.dir = dir; n.parent = self.cwd; n.nlen = name.len();
         n.name[..name.len()].copy_from_slice(name);
         Some(i)
+    }
+    /// salin (file) atau pindah node ke folder `dir` dengan nama `name`
+    fn transfer(&mut self, src: usize, dir: usize, name: &[u8], keep: bool) -> bool {
+        let mut a = dir;
+        while a != 0 { if a == src { return false; } a = self.n[a].parent; }
+        let old = self.cwd;
+        self.cwd = dir;
+        let ok = if name.is_empty() || name.len() > 24 || name == b".." || name.contains(&b'/') || self.find(name).is_some() { false }
+            else if keep {
+                if self.n[src].dir { false } else if let Some(i) = self.create(name, false) {
+                    self.n[i].data = self.n[src].data; self.n[i].len = self.n[src].len; true
+                } else { false }
+            } else {
+                let n = &mut self.n[src];
+                n.parent = dir; n.nlen = name.len(); n.name[..name.len()].copy_from_slice(name); true
+            };
+        self.cwd = old;
+        ok
+    }
+    fn remove(&mut self, i: usize) -> bool {
+        if (1..64).any(|c| self.n[c].used && self.n[c].parent == i) { return false; }
+        self.n[i].used = false;
+        true
     }
 }
 
@@ -269,6 +295,7 @@ fn vblank(m: usize) -> bool {
     let t = tsc();
     for want in [false, true] {
         while (rd(0x70000) & 0x1fff >= active) != want {
+            input::poll();
             if tsc() - t > 100_000_000 { return false; }
         }
     }
@@ -289,18 +316,6 @@ unsafe fn write_combine(fb: usize, len: usize) {
     asm!("wbinvd", "mov cr3, {}", in(reg) cr3);
 }
 
-fn wait_in() { for _ in 0..100000 { if inb(0x64) & 2 == 0 { break; } } }
-fn wait_out() { for _ in 0..100000 { if inb(0x64) & 1 != 0 { break; } } }
-fn mouse_cmd(v: u8) { wait_in(); outb(0x64, 0xd4); wait_in(); outb(0x60, v); wait_out(); inb(0x60); }
-fn mouse_init() {
-    wait_in(); outb(0x64, 0xa8);
-    wait_in(); outb(0x64, 0x20); wait_out();
-    let c = inb(0x60) & !0x20;
-    wait_in(); outb(0x64, 0x60); wait_in(); outb(0x60, c);
-    mouse_cmd(0xf6); mouse_cmd(0xf4);
-    for _ in 0..100000 { if inb(0x64) & 1 != 0 { inb(0x60); } }
-}
-
 fn decode(s: u8, shift: &mut bool, caps: &mut bool) -> u8 {
     const LO: &[u8] = b"\0\x1b1234567890-=\x08\tqwertyuiop[]\n\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
     const HI: &[u8] = b"\0\x1b!@#$%^&*()_+\x08\tQWERTYUIOP{}\n\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
@@ -310,10 +325,13 @@ fn decode(s: u8, shift: &mut bool, caps: &mut bool) -> u8 {
         0x3a => *caps = !*caps,
         0x48 => return 0x11,
         0x50 => return 0x12,
+        0x4d => return 0x19, // panah kanan
         0x3b => return 0x13, // F1
         0x3c => return 0x14, // F2
         0x3d => return 0x15, // F3
         0x3f => return 0x16, // F5
+        0x3e => return 0x17, // F4
+        0x40 => return 0x18, // F6
         _ if (s as usize) < LO.len() => {
             let mut c = if *shift { HI[s as usize] } else { LO[s as usize] };
             if *caps && c.is_ascii_alphabetic() { c ^= 0x20; }
@@ -330,119 +348,114 @@ fn path(t: &mut Term, fs: &Fs, i: usize) {
     t.print(fs.name(i), BLUE);
 }
 
-fn split(s: &[u8]) -> (&[u8], &[u8]) {
-    match s.iter().position(|&c| c == b' ') { Some(i) => (&s[..i], &s[i + 1..]), None => (s, &[]) }
-}
-
-fn complete(fs: &Fs, line: &mut [u8; 64], len: &mut usize) {
-    let start = line[..*len].iter().rposition(|&c| c == b' ').map_or(0, |i| i + 1);
-    let word = &line[start..*len];
-    let found: Option<&[u8]> = if start == 0 {
-        CMDS.iter().map(|c| c.as_bytes()).find(|c| c.starts_with(word))
-    } else {
-        (1..64).filter(|&i| fs.n[i].used && fs.n[i].parent == fs.cwd).map(|i| fs.name(i)).find(|n| n.starts_with(word))
-    };
-    if let Some(f) = found {
-        if start + f.len() <= 60 { line[start..start + f.len()].copy_from_slice(f); *len = start + f.len(); }
-    }
-}
-
-fn run(t: &mut Term, fs: &mut Fs, line: &[u8]) {
-    let (cmd, arg) = split(line);
-    let ok = match cmd {
-        b"" => true,
-        b"help" => { t.print(b"help ls cd pwd mkdir touch cat write rm clear about reboot\nTab lengkapi, panah atas ulangi, F1 Terminal, F2 Settings, F3 Task Manager\n", FG); true }
-        b"ls" => {
-            for i in 1..64 { if fs.n[i].used && fs.n[i].parent == fs.cwd {
-                let d = fs.n[i].dir;
-                t.print(fs.name(i), if d { BLUE } else { FG });
-                t.print(if d { b"/  " } else { b"  " }, BLUE);
-            }}
-            t.newline(); true
-        }
-        b"pwd" => { if fs.cwd == 0 { t.put(b'/', BLUE) } path(t, fs, fs.cwd); t.newline(); true }
-        b"cd" => {
-            if arg.is_empty() || arg == b"/" { fs.cwd = 0; true }
-            else if arg == b".." { fs.cwd = fs.n[fs.cwd].parent; true }
-            else { match fs.find(arg) { Some(i) if fs.n[i].dir => { fs.cwd = i; true } _ => false } }
-        }
-        b"mkdir" => fs.create(arg, true).is_some(),
-        b"touch" => fs.create(arg, false).is_some(),
-        b"cat" => match fs.find(arg) {
-            Some(i) if !fs.n[i].dir => { t.print(&fs.n[i].data[..fs.n[i].len], FG); t.newline(); true }
-            _ => false,
-        },
-        b"write" => {
-            let (f, text) = split(arg);
-            match fs.find(f).or_else(|| fs.create(f, false)) {
-                Some(i) if !fs.n[i].dir => { fs.n[i].data[..text.len()].copy_from_slice(text); fs.n[i].len = text.len(); true }
-                _ => false,
-            }
-        }
-        b"rm" => match fs.find(arg) {
-            Some(i) if !(1..64).any(|c| fs.n[c].used && fs.n[c].parent == i) => { fs.n[i].used = false; true }
-            _ => false,
-        },
-        b"clear" => { t.clear(); true }
-        b"about" => { t.print(b"Kontol OS 0.3 - kernel Rust untuk Asus X200CA\n", GREEN); true }
-        b"reboot" => { outb(0x64, 0xfe); outb(0xcf9, 6); true }
-        _ => false,
-    };
-    if !ok { t.print(b"gagal: perintah atau nama tidak valid\n", RED); }
-}
-
-
 #[derive(Clone, Copy)]
 struct Win { x: i32, y: i32, w: i32, h: i32, open: bool }
-const APPS: [&str; 3] = ["Terminal", "Settings", "Task Manager"];
-struct Ui { win: [Win; 3], z: [usize; 3], mx: i32, my: i32, drag: Option<(i32, i32)>, cat: usize,
+const APPS: [&str; 4] = ["Terminal", "Settings", "Task Manager", "Files"];
+struct Ui { anim: Option<(usize, u64, bool)>, tab_at: u64, sel: usize, clip: Option<(usize, bool)>, win: [Win; 4], z: [usize; 4], mx: i32, my: i32, drag: Option<(i32, i32)>, cat: usize,
     wall: usize, acc: usize, light: bool, speed: i32, vsync: bool, mmio: usize, ram: u64, kmem: u64,
     audio: Option<hda::Hda>, vol: usize, bright: usize, stop_at: u64, khz: u64,
     up: u64, fps: u64, frames: u64, us: u64, load: [u64; smp::MAX],
-    line: [u8; 64], len: usize, last: [u8; 64], llen: usize }
+    sh: shell::Sh, armed: usize, pkt: [u8; 6], bad: u64, focal: bool }
 
 impl Ui {
     fn top(&self) -> Option<usize> { self.z.iter().rev().copied().find(|&i| self.win[i].open) }
     fn open(&mut self, i: usize) {
+        if !self.win[i].open { self.anim = Some((i, tsc(), true)); }
         self.win[i].open = true;
         let p = self.z.iter().position(|&a| a == i).unwrap_or(0);
         self.z[p..].rotate_left(1);
     }
-    fn beep(&mut self) {
-        if let Some(a) = &self.audio { a.play([2000, 6000, 14000][self.vol]); self.stop_at = tsc() + self.khz * 500; }
+    fn close(&mut self, i: usize) {
+        if self.win[i].open { self.anim = Some((i, tsc(), false)); }
+        self.win[i].open = false;
     }
-    fn click(&mut self, g: &Gfx) {
+    fn set_cat(&mut self, c: usize) { self.armed = 9; self.cat = c; self.tab_at = tsc(); }
+    /// progres animasi 0..=256
+    fn progress(&self, since: u64) -> i32 { ((tsc().saturating_sub(since)) * 256 / (self.khz * 160)).min(256) as i32 }
+    fn files_click(&mut self, fs: &mut Fs, x: i32, y: i32) {
+        if self.sel != 0 && (!fs.n[self.sel].used || fs.n[self.sel].parent != fs.cwd) { self.sel = 0; }
+        if (4..32).contains(&y) {
+            let sel = self.sel;
+            match (x - 6) / 72 {
+                0 => { fs.cwd = fs.n[fs.cwd].parent; self.sel = 0; }
+                k @ (1 | 2) => {
+                    for n in 1..10u8 {
+                        let mut name = *b"folder0";
+                        if k == 2 { name = *b"file_00"; name[5] = b'_'; }
+                        name[6] = b'0' + n;
+                        if fs.create(&name, k == 1).is_some() { break; }
+                    }
+                }
+                3 if sel != 0 => { if fs.remove(sel) { self.sel = 0; } }
+                4 if sel != 0 => self.clip = Some((sel, true)),
+                5 if sel != 0 => self.clip = Some((sel, false)),
+                6 => if let Some((src, keep)) = self.clip {
+                    if fs.n[src].used {
+                        let mut name = [0u8; 24];
+                        let l = fs.n[src].nlen;
+                        name[..l].copy_from_slice(&fs.n[src].name[..l]);
+                        if fs.transfer(src, fs.cwd, &name[..l], keep) && !keep { self.clip = None; }
+                    }
+                }
+                _ => {}
+            }
+        } else if y >= 40 {
+            let row = ((y - 40) / 24) as usize;
+            if let Some(i) = (1..64).filter(|&i| fs.n[i].used && fs.n[i].parent == fs.cwd).nth(row).filter(|_| row < 12) {
+                // klik kedua pada folder terpilih = buka
+                if self.sel == i && fs.n[i].dir { fs.cwd = i; self.sel = 0; } else { self.sel = i; }
+            }
+        }
+    }
+    fn click(&mut self, g: &Gfx, fs: &mut Fs) {
         let (mx, my) = (self.mx, self.my);
-        if my >= g.h - 40 { if mx < 450 { self.open((mx / 150) as usize) } return; }
-        for k in (0..3).rev() {
+        if my >= g.h - 40 { if mx < 600 { self.open((mx / 150) as usize) } return; }
+        for k in (0..4).rev() {
             let i = self.z[k];
             let w = self.win[i];
             let (x, y) = (mx - w.x, my - w.y);
             if !w.open || x < 0 || y < 0 || x >= w.w || y >= w.h { continue; }
             self.open(i);
-            if y < 32 { if x > w.w - 32 { self.win[i].open = false; } else { self.drag = Some((x, y)); } return; }
+            if y < 32 { if x > w.w - 32 { self.close(i); } else { self.drag = Some((x, y)); } return; }
             let y = y - 32;
             if i == 1 {
-                if x < 150 { if y < 200 { self.cat = (y / 40) as usize; } return; }
-                let col = ((x - 170) / 90).max(0) as usize;
+                if x < 150 { if y < 200 { self.set_cat((y / 40) as usize); } return; }
+                // hanya kena kalau benar-benar di dalam tombol
+                if x < 170 || (x - 170) % 90 >= 82 { return; }
+                let col = ((x - 170) / 90) as usize;
                 match (self.cat, y) {
-                    (0, 46..=82) => self.wall = col.min(3),
-                    (0, 126..=162) => self.acc = col.min(3),
-                    (0, 206..=242) => self.light = col > 0,
-                    (1, 46..=82) => self.vsync = col == 0,
-                    (1, 126..=162) => { self.bright = col.min(3); backlight(self.mmio, self.bright as u32 * 25 + 25) }
-                    (2, 46..=82) => self.speed = col.min(2) as i32 + 1,
-                    (3, 46..=82) => { self.vol = col.min(2); self.beep() }
+                    (0, 46..=79) if col < 4 => self.wall = col,
+                    (0, 126..=159) if col < 4 => self.acc = col,
+                    (0, 206..=239) if col < 2 => self.light = col == 1,
+                    (1, 46..=79) if col < 2 => self.vsync = col == 0,
+                    (1, 126..=159) if col < 4 && self.mmio != 0 => { self.bright = col; backlight(self.mmio, col as u32 * 25 + 25) }
+                    (2, 46..=79) if col < 3 => self.speed = col as i32 + 1,
+                    (3, 46..=79) if col < 3 => { self.vol = col; self.beep() }
+                    // klik dua kali supaya tidak crash tanpa sengaja
+                    (4, 146..=179) if col < 4 => { if self.armed == col { shell::crash(col) } self.armed = col; }
                     _ => {}
                 }
             }
-            // tombol "Akhiri" di Task Manager
-            if i == 2 && x > w.w - 110 {
-                let a = (y - 330) / 28;
-                if y >= 330 && a < 3 { self.win[a as usize].open = false; }
+            if i == 2 && x > w.w - 100 && x < w.w - 20 && y >= 330 {
+                let a = ((y - 330) / 28) as usize;
+                if a < 4 { self.close(a); }
             }
+            if i == 3 { self.files_click(fs, x, y); }
             return;
         }
+    }
+    /// jaga semua jendela tetap terjangkau setelah resolusi berubah
+    fn fit(&mut self, g: &Gfx) {
+        for w in &mut self.win {
+            w.x = w.x.clamp(0, (g.w - w.w).max(0));
+            w.y = w.y.clamp(0, (g.h - 40 - w.h).max(0));
+        }
+        self.mx = self.mx.clamp(0, g.w - 1);
+        self.my = self.my.clamp(0, g.h - 1);
+        self.drag = None;
+    }
+    fn beep(&mut self) {
+        if let Some(a) = &self.audio { a.play([2000, 6000, 14000][self.vol]); self.stop_at = tsc() + self.khz * 500; }
     }
     fn options(&self, g: &Gfx, x: i32, y: i32, title: &[u8], opts: &[&str], sel: usize, fg: u32) {
         g.text(x, y, title, fg);
@@ -469,52 +482,82 @@ impl Ui {
             g.rect(w.x, w.y, w.w, 32, 0x313244);
             g.text(w.x + 12, w.y + 5, APPS[i].as_bytes(), 0xffffff);
             g.text(w.x + w.w - 22, w.y + 5, b"x", RED);
-            match i { 0 => self.term(g, w, fs, t), 1 => self.settings(g, w), _ => self.tasks(g, w) }
+            match i { 0 => self.term(g, w, fs, t), 1 => self.settings(g, w), 2 => self.tasks(g, w), _ => self.files(g, w, fs) }
+        }
+        if let Some((i, at, opening)) = self.anim {
+            let p = self.progress(at);
+            let p = if opening { p } else { 256 - p };
+            let w = self.win[i];
+            let from = (i as i32 * 150 + 20, g.h - 40, 100, 20);
+            let l = |a: i32, b: i32| a + (b - a) * p / 256;
+            let (x, y, ww, hh) = (l(from.0, w.x), l(from.1, w.y), l(from.2, w.w), l(from.3, w.h));
+            for (a, b, c, d) in [(x, y, ww, 3), (x, y + hh - 3, ww, 3), (x, y, 3, hh), (x + ww - 3, y, 3, hh)] { g.rect(a, b, c, d, ACC[self.acc]); }
+        }
+    }
+    fn files(&self, g: &Gfx, w: Win, fs: &Fs) {
+        g.rect(w.x, w.y + 32, w.w, w.h - 32, 0x1e1e2e);
+        for (i, b) in ["Up", "+Dir", "+File", "Del", "Copy", "Cut", "Paste"].iter().enumerate() {
+            let x = w.x + 6 + i as i32 * 72;
+            g.rect(x, w.y + 36, 68, 28, 0x585b70);
+            g.text(x + 6, w.y + 39, b.as_bytes(), 0xffffff);
+        }
+        for (row, i) in (1..64).filter(|&i| fs.n[i].used && fs.n[i].parent == fs.cwd).take(12).enumerate() {
+            let y = w.y + 72 + row as i32 * 24;
+            if i == self.sel { g.rect(w.x + 4, y, w.w - 8, 24, 0x45475a); }
+            let x = g.text(w.x + 14, y + 1, fs.name(i), if fs.n[i].dir { BLUE } else { FG });
+            if fs.n[i].dir { g.text(x, y + 1, b"/", BLUE); }
+        }
+        let s = self.sel;
+        if s != 0 && fs.n[s].used && !fs.n[s].dir && fs.n[s].parent == fs.cwd {
+            g.rect(w.x + 4, w.y + w.h - 34, w.w - 8, 1, 0x585b70);
+            g.text(w.x + 14, w.y + w.h - 30, &fs.n[s].data[..fs.n[s].len.min(40)], YELLOW);
         }
     }
     fn term(&self, g: &Gfx, w: Win, fs: &Fs, t: &Term) {
         g.rect(w.x, w.y + 32, w.w, w.h - 32, 0x11111b);
         let mut v = Term { x: t.x, y: t.y, cells: t.cells };
         prompt(&mut v, fs);
-        let line = &self.line[..self.len];
-        let (cmd, _) = split(line);
-        let ok = CMDS.iter().any(|c| c.as_bytes() == cmd);
-        for (i, &c) in line.iter().enumerate() { v.put(c, if i < cmd.len() { if ok { GREEN } else { RED } } else { YELLOW }); }
-        v.put(b'_', FG);
+        self.sh.render(&mut v, fs);
         for (y, row) in v.cells.iter().enumerate() { for (x, &(c, col)) in row.iter().enumerate() {
             if c != b' ' { g.glyph(MONO, 9, 20, w.x + 4 + x as i32 * 9, w.y + 36 + y as i32 * 20, c, col); }
         }}
     }
     fn settings(&self, g: &Gfx, w: Win) {
         let (bg, side, fg) = if self.light { (0xeff1f5, 0xdce0e8, 0x1e1e2e) } else { (0x1e1e2e, 0x181825, FG) };
-        let (x, y) = (w.x + 170, w.y + 48);
+        let slide = if self.tab_at == 0 { 0 } else { (256 - self.progress(self.tab_at)) / 6 };
+        let (x, y) = (w.x + 170 + slide, w.y + 48);
         g.rect(w.x, w.y + 32, w.w, w.h - 32, bg);
         g.rect(w.x, w.y + 32, 150, w.h - 32, side);
-        for (i, c) in ["Tampilan", "Layar", "Mouse", "Suara", "Sistem"].iter().enumerate() {
+        for (i, c) in CATS.iter().enumerate() {
             let cy = w.y + 32 + i as i32 * 40;
             if i == self.cat { g.rect(w.x, cy, 150, 40, ACC[self.acc]); }
             g.text(w.x + 16, cy + 9, c.as_bytes(), if i == self.cat { 0x11111b } else { fg });
         }
         match self.cat {
             0 => {
-                self.options(g, x, y, b"Warna wallpaper", &["Biru", "Ungu", "Hijau", "Merah"], self.wall, fg);
-                self.options(g, x, y + 80, b"Warna aksen", &["Biru", "Ungu", "Hijau", "Oranye"], self.acc, fg);
-                self.options(g, x, y + 160, b"Tema Settings", &["Gelap", "Terang"], self.light as usize, fg);
+                self.options(g, x, y, b"Wallpaper color", &["Blue", "Purple", "Green", "Red"], self.wall, fg);
+                self.options(g, x, y + 80, b"Accent color", &["Blue", "Purple", "Green", "Orange"], self.acc, fg);
+                self.options(g, x, y + 160, b"Settings theme", &["Dark", "Light"], self.light as usize, fg);
             }
             1 => {
-                self.options(g, x, y, b"VSync", &["Nyala", "Mati"], !self.vsync as usize, fg);
-                if self.mmio != 0 { self.options(g, x, y + 80, b"Kecerahan", &["25%", "50%", "75%", "100%"], self.bright, fg); }
-                else { g.text(x, y + 80, b"GPU tidak didukung", fg); }
-                num(g, x, y + 160, b"Lebar: ", g.w as u64, fg);
-                num(g, x, y + 190, b"Tinggi: ", g.h as u64, fg);
+                self.options(g, x, y, b"VSync", &["On", "Off"], !self.vsync as usize, fg);
+                if self.mmio != 0 { self.options(g, x, y + 80, b"Brightness", &["25%", "50%", "75%", "100%"], self.bright, fg); }
+                else { g.text(x, y + 80, b"Unsupported GPU", fg); }
+                num(g, x, y + 160, b"Width: ", g.w as u64, fg);
+                num(g, x, y + 190, b"Height: ", g.h as u64, fg);
             }
-            2 => self.options(g, x, y, b"Kecepatan pointer", &["Pelan", "Sedang", "Cepat"], self.speed as usize - 1, fg),
-            3 if self.audio.is_some() => self.options(g, x, y, b"Volume (klik = tes suara)", &["Pelan", "Sedang", "Keras"], self.vol, fg),
-            3 => { g.text(x, y, b"Audio HDA tidak ditemukan", fg); }
+            2 => {
+                self.options(g, x, y, b"Pointer speed", &["Slow", "Mid", "Fast"], self.speed as usize - 1, fg);
+                g.text(x, y + 80, if self.focal { b"Driver: FocalTech" } else { b"Driver: PS/2" }, fg);
+                g.text(x, y + 110, b"F6 switches driver", fg);
+            }
+            3 if self.audio.is_some() => self.options(g, x, y, b"Volume (click = test tone)", &["Low", "Mid", "High"], self.vol, fg),
+            3 => { g.text(x, y, b"No HDA audio found", fg); }
             _ => {
                 g.text(x, y, b"Kontol OS 0.3", fg);
                 num(g, x, y + 30, b"RAM (MB): ", self.ram, fg);
                 g.text(x, y + 60, b"Kernel: Rust, x86_64", fg);
+                self.options(g, x, y + 100, b"Panic test (click twice)", &["panic", "ud2", "#PF", "#GP"], self.armed, fg);
             }
         }
     }
@@ -531,25 +574,27 @@ impl Ui {
         for b in name.iter_mut() { if *b == 0 { *b = b' ' } }
         g.text(x, y, &name, ACC[self.acc]);
         for i in 0..smp::ONLINE.load(core::sync::atomic::Ordering::SeqCst) {
-            let cy = y + 28 + i as i32 * 24;
-            num(g, x, cy, b"CPU ", i as u64, FG);
-            g.rect(x + 70, cy + 5, 300, 12, 0x45475a);
-            g.rect(x + 70, cy + 5, self.load[i] as i32 * 3, 12, GREEN);
-            num(g, x + 384, cy, b"% ", self.load[i], FG);
+            let (cx, cy) = (x + (i % 2) as i32 * 246, y + 28 + (i / 2) as i32 * 24);
+            num(g, cx, cy, b"CPU ", i as u64, FG);
+            g.rect(cx + 70, cy + 5, 100, 12, 0x45475a);
+            g.rect(cx + 70, cy + 5, self.load[i] as i32, 12, GREEN);
+            num(g, cx + 176, cy, b"", self.load[i], FG);
         }
-        num(g, x, y + 126, b"RAM total (MB): ", self.ram, FG);
+        num(g, x, y + 126, b"Total RAM (MB): ", self.ram, FG);
         num(g, x + 250, y + 126, b"Kernel (MB): ", self.kmem, FG);
-        num(g, x, y + 152, b"Frame/detik: ", self.fps, FG);
+        num(g, x, y + 152, b"Frames/sec: ", self.fps, FG);
         num(g, x + 250, y + 152, b"Frame (us): ", self.us, FG);
-        num(g, x, y + 178, b"Uptime (detik): ", self.up, FG);
-        g.text(x, y + 204, if self.mmio != 0 { b"iGPU: Intel Ivy Bridge" } else { b"iGPU: framebuffer saja" }, FG);
-        g.text(x + 250, y + 204, if self.audio.is_some() { b"Audio: HDA aktif" } else { b"Audio: tidak ada" }, FG);
-        g.text(x, y + 240, b"Aplikasi", ACC[self.acc]);
+        num(g, x, y + 178, b"Uptime (s): ", self.up, FG);
+        g.text(x, y + 204, if self.mmio != 0 { b"iGPU: Intel Ivy Bridge" } else { b"iGPU: framebuffer only" }, FG);
+        g.text(x + 250, y + 204, if self.audio.is_some() { b"Audio: HDA active" } else { b"Audio: none" }, FG);
+        g.text(x, y + 240, b"Apps", ACC[self.acc]);
+        for (i, v) in self.pkt.iter().enumerate() { num(g, x + i as i32 * 52, y + 266, b"", *v as u64, FG); }
+        num(g, x + 340, y + 266, b"Dropped: ", self.bad, FG);
         for (i, a) in APPS.iter().enumerate() {
             let ay = w.y + 362 + i as i32 * 28;
             g.text(x, ay, a.as_bytes(), FG);
-            g.text(x + 180, ay, if self.win[i].open { b"berjalan" } else { b"tertutup" }, FG);
-            if self.win[i].open { g.rect(w.x + w.w - 100, ay - 1, 80, 24, 0x585b70); g.text(w.x + w.w - 88, ay, b"Akhiri", 0xffffff); }
+            g.text(x + 180, ay, if self.win[i].open { b"running" } else { b"closed" }, FG);
+            if self.win[i].open { g.rect(w.x + w.w - 100, ay - 1, 80, 24, 0x585b70); g.text(w.x + w.w - 88, ay, b"End", 0xffffff); }
         }
     }
 }
@@ -597,50 +642,58 @@ extern "C" fn kmain(mbi: usize) -> ! {
         p += (size + 7) & !7;
     }
     if g.fb == 0 { loop { unsafe { asm!("hlt") } } }
+    let publish = |g: &Gfx| for (a, v) in idt::FB.iter().zip([g.fb, g.pitch, g.w as usize, g.h as usize, g.bytes]) { a.store(v, core::sync::atomic::Ordering::SeqCst) };
+    publish(&g);
+    unsafe { idt::init() }
     let khz = tsc_khz();
     let mut native = if g.bytes == 4 { Native::find(intel_mmio()) } else { None };
     if let Some(n) = &mut native { n.set(true, &mut g); }
+    publish(&g);
     unsafe { write_combine(g.fb, 1920 * 1088 * 4); smp::start(rsdp, khz) }
-    mouse_init();
+    // animasi boot
+    for step in 0..=40 {
+        g.rect(0, 0, g.w, g.h, 0x11111b);
+        let c = (step * 10).min(255) as u32;
+        g.text(g.w / 2 - 52, g.h / 2 - 40, b"Kontol OS", c << 16 | c << 8 | c);
+        g.rect(g.w / 2 - 100, g.h / 2, 200, 6, 0x313244);
+        g.rect(g.w / 2 - 100, g.h / 2, step * 5, 6, 0x89b4fa);
+        g.present();
+        let t0 = tsc(); while tsc() - t0 < khz * 20 {}
+    }
+    let mut pad = input::Pad::new(khz, unsafe { input::has_focaltech(rsdp) });
     fs.create(b"home", true);
-    t.print(b"Kontol OS - ketik 'help'\n", GREEN);
+    t.print(b"Kontol OS - type 'help'\n", GREEN);
     extern "C" { static kernel_end: u8; }
     let kmem = (unsafe { core::ptr::addr_of!(kernel_end) } as u64 - 0x100000) >> 20;
     let w = |x, y, w, h, open| Win { x, y, w, h, open };
-    let mut u = Ui { win: [w(20, 20, 638, 440, true), w(340, 200, 560, 380, false), w(250, 60, 520, 480, false)], z: [2, 1, 0],
+    let mut u = Ui { anim: None, tab_at: 0, sel: 0, clip: None, win: [w(20, 20, 638, 440, true), w(340, 200, 560, 380, false), w(250, 60, 520, 480, false), w(180, 80, 520, 400, false)], z: [3, 2, 1, 0],
         mx: g.w / 2, my: g.h / 2, drag: None, cat: 0, wall: 0, acc: 0, light: false, speed: 2, vsync: true,
         mmio: intel_mmio(), ram: (ram + (1 << 20) - 1) >> 20, kmem, audio: find_audio(), vol: 1, bright: 3, stop_at: 0, khz,
-        up: 0, fps: 0, frames: 0, us: 0, load: [0; smp::MAX], line: [0; 64], len: 0, last: [0; 64], llen: 0 };
+        up: 0, fps: 0, frames: 0, us: 0, load: [0; smp::MAX], sh: shell::Sh::NEW, armed: 9, pkt: [0; 6], bad: 0, focal: pad.focal };
+    u.fit(&g);
+    u.mx = g.w / 2; u.my = g.h / 2;
     let (mut shift, mut caps, mut down, mut dirty) = (false, false, false, true);
-    let (mut pkt, mut n, mut second) = ([0u8; 3], 0, tsc());
+    let mut second = tsc();
     let (mut shown, mut bsp) = ((0, 0), 0u64);
-    let (mut last_byte, mut rx, mut ry) = (0u64, 0i32, 0i32);
+    let (mut rx, mut ry) = (0i32, 0i32);
     loop {
-        for _ in 0..64 {
-            let st = inb(0x64);
-            if st & 1 == 0 { break; }
-            let b = inb(0x60);
+        input::poll();
+        while let Some((b, aux, at)) = input::pop() {
             let t0 = tsc();
-            if st & 0x20 != 0 {
-                // jeda antar byte terlalu lama = paket terpotong, mulai ulang
-                if t0 - last_byte > khz * 50 { n = 0; }
-                last_byte = t0;
-                // byte pertama: bit 3 wajib 1, bit overflow wajib 0
-                if n == 0 && b & 0xc8 != 0x08 { continue; }
-                pkt[n] = b; n += 1;
-                if n < 3 { continue; }
-                n = 0;
-                let dx = pkt[1] as i32 - ((pkt[0] as i32) << 4 & 0x100);
-                let dy = pkt[2] as i32 - ((pkt[0] as i32) << 3 & 0x100);
-                // sisa pembagian disimpan supaya gerakan halus
-                rx += dx * u.speed; ry += dy * u.speed;
-                u.mx = (u.mx + rx / 2).clamp(0, g.w - 1);
-                u.my = (u.my - ry / 2).clamp(0, g.h - 1);
-                rx %= 2; ry %= 2;
-                let press = pkt[0] & 1 != 0;
-                if press && !down { u.click(&g); dirty = true; }
-                if !press { u.drag = None; }
-                down = press;
+            if aux {
+                let ev = pad.feed(b, at);
+                u.bad = pad.bad;
+                let Some(e) = ev else { continue };
+                u.pkt = pad.pkt;
+                // unit FocalTech jauh lebih rapat daripada count PS/2
+                let div = if pad.focal { 4 } else { 2 };
+                rx += e.dx * u.speed; ry += e.dy * u.speed;
+                u.mx = (u.mx + rx / div).clamp(0, g.w - 1);
+                u.my = (u.my + ry / div).clamp(0, g.h - 1);
+                rx %= div; ry %= div;
+                if e.tap || (e.down && !down) { u.click(&g, fs); dirty = true; }
+                if !e.down { u.drag = None; }
+                down = e.down;
                 if let (Some((ox, oy)), Some(i)) = (u.drag, u.top()) {
                     let (x, y) = (u.mx - ox, (u.my - oy).clamp(0, g.h - 72));
                     if (x, y) != (u.win[i].x, u.win[i].y) { u.win[i].x = x; u.win[i].y = y; dirty = true; }
@@ -651,25 +704,15 @@ extern "C" fn kmain(mbi: usize) -> ! {
                 dirty = true;
                 if c == 0x16 {
                     // F5: balik ke mode lama kalau gambar rusak
-                    if let Some(n) = &mut native { let on = !n.on; n.set(on, &mut g); u.mx = 0; u.my = 0; }
+                    if let Some(n) = &mut native { let on = !n.on; n.set(on, &mut g); publish(&g); u.fit(&g); }
                 }
                 else if (0x13..=0x15).contains(&c) { u.open((c - 0x13) as usize) }
+                else if c == 0x17 { u.open(3) }
+                else if c == 0x18 { let f = !pad.focal; pad.setup(f); u.focal = pad.focal; down = false; u.drag = None; }
                 else if let Some(top) = u.top() {
-                    if c == 27 { u.win[top].open = false }
-                    else if top == 1 { match c { 0x11 => u.cat = (u.cat + 4) % 5, 0x12 => u.cat = (u.cat + 1) % 5, _ => {} } }
-                    else if top == 0 { match c {
-                        b'\n' => {
-                            let (line, len) = (u.line, u.len);
-                            prompt(t, fs); t.print(&line[..len], FG); t.newline();
-                            run(t, fs, &line[..len]);
-                            u.last = line; u.llen = len; u.len = 0;
-                        }
-                        8 => u.len = u.len.saturating_sub(1),
-                        b'\t' => complete(fs, &mut u.line, &mut u.len),
-                        0x11 => { u.line = u.last; u.len = u.llen; }
-                        32..=126 if u.len < 60 => { u.line[u.len] = c; u.len += 1; }
-                        _ => {}
-                    }}
+                    if c == 27 { u.close(top) }
+                    else if top == 1 { match c { 0x11 => u.set_cat((u.cat + 4) % 5), 0x12 => u.set_cat((u.cat + 1) % 5), _ => {} } }
+                    else if top == 0 { u.sh.key(t, fs, c) }
                 }
             }
             bsp += tsc() - t0;
@@ -690,12 +733,16 @@ extern "C" fn kmain(mbi: usize) -> ! {
             u.draw(&g, fs, t);
             bsp += tsc() - t0;
             if u.vsync && u.mmio != 0 { vblank(u.mmio); }
+            input::poll();
             g.present();
             u.us = (tsc() - t0) * 1000 / khz;
             u.frames += 1;
             shown = (u.mx, u.my);
             g.cursor(shown, shown);
+            // terus gambar selama animasi berjalan
             dirty = false;
+            if let Some((_, at, _)) = u.anim { dirty = true; if u.progress(at) >= 256 { u.anim = None; } }
+            if u.tab_at != 0 { dirty = true; if u.progress(u.tab_at) >= 256 { u.tab_at = 0; } }
         } else if shown != (u.mx, u.my) {
             g.cursor(shown, (u.mx, u.my));
             shown = (u.mx, u.my);
@@ -703,6 +750,3 @@ extern "C" fn kmain(mbi: usize) -> ! {
         core::hint::spin_loop();
     }
 }
-
-#[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! { loop { unsafe { asm!("hlt") } } }

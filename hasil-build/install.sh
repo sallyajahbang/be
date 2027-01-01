@@ -59,7 +59,10 @@ free)
 use)
   findmnt -S "$DEV" >/dev/null && die "$DEV sedang ter-mount"
   [[ -n $(lsblk -no PKNAME "$DEV") ]] || die "harus partisi, bukan disk"
-  [[ $(blkid -o value -s TYPE "$DEV" || true) != swap ]] || die "itu swap"
+  T=$(blkid -o value -s TYPE "$DEV" || true)
+  [[ -z $T || $T == ext4 ]] || die "$DEV berisi $T; hanya partisi kosong atau ext4 yang boleh"
+  PT=$(lsblk -no PARTTYPE "$DEV" | tr A-Z a-z)
+  case $PT in c12a7328-*|0xef|e3c9e316-*|de94bba4-*) die "$DEV partisi sistem (EFI/Windows)";; esac
   confirm "SEMUA ISI $DEV AKAN DIHAPUS."
   NEW=$DEV ;;
 *) usage ;;
