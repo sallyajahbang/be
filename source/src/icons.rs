@@ -33,4 +33,5 @@ pub const DISPLAY: usize = 29;
 pub const CHECK: usize = 30;
 pub const INFO: usize = 31;
 pub const APPS: usize = 32;
-pub const COUNT: usize = 33;
+pub const SETTINGS: usize = 33;
+pub const COUNT: usize = 34;

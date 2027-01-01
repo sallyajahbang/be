@@ -346,24 +346,26 @@ impl Canvas {
 
     fn copy_out(&mut self) {
         let mut changed = [(0u16, 0u16); MAXH];
-        let mut any = false;
-        for y in 0..self.h {
-            let r = y * self.w..(y + 1) * self.w;
-            let (new, old) = (&self.back[r.clone()], &self.front[r]);
-            if new == old { continue }
-            let lo = new.iter().zip(old).position(|(a, b)| a != b).unwrap_or(0);
-            let hi = new.iter().zip(old).rposition(|(a, b)| a != b).unwrap_or(0) + 1;
-            changed[y] = (lo as u16, hi as u16);
-            any = true;
+        let (w, h) = (self.w, self.h);
+        // Find what changed and update the system memory image, rows shared between cores.
+        {
+            let (back, front, out) = (self.back.as_ptr() as usize, self.front.as_mut_ptr() as usize, changed.as_mut_ptr() as usize);
+            crate::smp::run(&|part, parts| {
+                for y in (part..h).step_by(parts) {
+                    unsafe {
+                        let new = core::slice::from_raw_parts((back as *const u32).add(y * w), w);
+                        let old = core::slice::from_raw_parts_mut((front as *mut u32).add(y * w), w);
+                        if new == &old[..] { continue }
+                        let lo = new.iter().zip(&old[..]).position(|(a, b)| a != b).unwrap_or(0);
+                        let hi = new.iter().zip(&old[..]).rposition(|(a, b)| a != b).unwrap_or(0) + 1;
+                        old[lo..hi].copy_from_slice(&new[lo..hi]);
+                        *(out as *mut (u16, u16)).add(y) = (lo as u16, hi as u16);
+                    }
+                }
+            });
         }
-        if !any { return }
+        if changed[..h].iter().all(|&(lo, hi)| lo >= hi) { return }
         let target = match &self.flip { Some(f) => f.buf[1 - f.shown], None => self.fb };
-        // Bring the system memory image up to date; the GPU copies from it.
-        for y in 0..self.h {
-            let (lo, hi) = (changed[y].0 as usize, changed[y].1 as usize);
-            let r = y * self.w + lo..y * self.w + hi;
-            self.front[r.clone()].copy_from_slice(&self.back[r]);
-        }
         // The hidden buffer is two frames old, so it also needs the last changes.
         let mut span = changed;
         if self.flip.is_some() {
@@ -373,10 +375,15 @@ impl Canvas {
             }
         }
         if !self.blit(&span, target) {
-            for y in 0..self.h {
-                let (lo, hi) = (span[y].0 as usize, span[y].1 as usize);
-                if lo < hi { unsafe { self.write(target, y, lo, hi) } }
-            }
+            let (me, out, span) = (self as *const Canvas as usize, target as usize, &span);
+            crate::smp::run(&|part, parts| unsafe {
+                let me = &*(me as *const Canvas);
+                for y in (part..h).step_by(parts) {
+                    let (lo, hi) = (span[y].0 as usize, span[y].1 as usize);
+                    if lo < hi { me.write(out as *mut u8, y, lo, hi) }
+                }
+                core::arch::x86::_mm_sfence();
+            });
         }
         self.prev = changed;
         // Push write-combined pixels out before the flip.

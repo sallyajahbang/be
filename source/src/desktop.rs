@@ -12,19 +12,20 @@ use crate::Key;
 const TERM: usize = 0;
 const FILES: usize = 1;
 const TASKS: usize = 2;
-pub const APPS: usize = 3;
-const NAMES: [&[u8]; APPS] = [b"Terminal", b"Files", b"Task Manager"];
-const ICONS: [usize; APPS] = [icons::TERMINAL, icons::FILES, icons::TASKS];
-const SIZE: [(usize, usize); APPS] = [(760, 500), (740, 480), (720, 542)];
-const MIN: [(usize, usize); APPS] = [(360, 220), (420, 320), (420, 470)];
+const SETTINGS: usize = 3;
+pub const APPS: usize = 4;
+const NAMES: [&[u8]; APPS] = [b"Terminal", b"Files", b"Task Manager", b"Settings"];
+const ICONS: [usize; APPS] = [icons::TERMINAL, icons::FILES, icons::TASKS, icons::SETTINGS];
+const SIZE: [(usize, usize); APPS] = [(760, 500), (740, 480), (720, 576), (640, 420)];
+const MIN: [(usize, usize); APPS] = [(360, 220), (420, 320), (420, 504), (470, 320)];
 // Window edges being resized.
 const LEFT: u8 = 1;
 const RIGHT: u8 = 2;
 const TOP: u8 = 4;
 const BOTTOM: u8 = 8;
 const TITLE: usize = 40;
-/// Screen height reserved for the dock.
-const DOCK: usize = 70;
+/// Screen height reserved for the taskbar.
+const DOCK: usize = 48;
 const RADIUS: usize = 16;
 
 #[derive(Clone, Copy)]
@@ -65,6 +66,8 @@ pub struct Desktop {
     pub shift: bool,
     pub ctrl: bool,
     menu: Option<Menu>,
+    start: bool,
+    pub page: usize,
     title_click: (usize, u32),
     pub task_sel: usize,
     pub stats: Stats,
@@ -77,8 +80,13 @@ pub struct Desktop {
     h: usize,
 }
 
-fn dock_slot(w: usize, h: usize, a: usize) -> Rect { ((w - APPS * 60) / 2 + a * 60 + 4, h - 62, 52, 52) }
-fn dock_panel(w: usize, h: usize) -> Rect { ((w - APPS * 60) / 2 - 6, h - 66, APPS * 60 + 12, 60) }
+// Windows 11 style: Start and the apps centered, the clock on the right.
+fn slot(w: usize, h: usize, k: usize) -> Rect { ((w - (APPS + 1) * 44) / 2 + k * 44 + 2, h - 44, 40, 40) }
+fn dock_slot(w: usize, h: usize, a: usize) -> Rect { slot(w, h, a + 1) }
+fn dock_panel(w: usize, h: usize) -> Rect { (0, h - DOCK, w, DOCK) }
+fn start_panel(w: usize, h: usize) -> Rect { ((w - 360) / 2, h - DOCK - 212, 360, 204) }
+fn start_app(w: usize, h: usize, a: usize) -> Rect { let p = start_panel(w, h); (p.0 + 16 + a * 83, p.1 + 44, 79, 84) }
+fn start_restart(w: usize, h: usize) -> Rect { let p = start_panel(w, h); (p.0 + p.2 - 126, p.1 + p.3 - 46, 110, 32) }
 
 /// Minimize, maximize and close buttons.
 fn title_button(r: Rect, k: usize) -> Rect { ((r.0 + r.2 + k * 34).saturating_sub(108), r.1 + 5, 30, 30) }
@@ -89,15 +97,15 @@ impl Desktop {
     pub fn new(mut shell: Shell, w: usize, h: usize) -> Desktop {
         for name in FOLDERS { let _ = shell.fs.create(shell.cwd, name, true); }
         let mut term = Term::new(SIZE[TERM].0.min(w) - 24);
-        term.print(b"SallyOS 0.9", PURPLE);
+        term.print(b"SallyOS 0.10", PURPLE);
         term.print(b"  type help\n", DIM);
         shell.prompt(&mut term);
         let files = Files::new(shell.fs, shell.cwd);
         let closed = Window { open: false, minimized: false, maximized: false, size: (0, 0), pos: None };
         let mut win = [closed; APPS];
         for a in 0..APPS { win[a].size = SIZE[a] }
-        Desktop { term, shell, files, win, order: [FILES, TASKS, TERM], mouse: (w / 2, h / 2), buttons: 0,
-            drag: None, resize: None, shift: false, ctrl: false, menu: None, title_click: (APPS, 0), task_sel: TERM, stats: Stats::new(), now: 0, display: "", vsync: "",
+        Desktop { term, shell, files, win, order: [SETTINGS, FILES, TASKS, TERM], mouse: (w / 2, h / 2), buttons: 0,
+            drag: None, resize: None, shift: false, ctrl: false, menu: None, start: false, page: 0, title_click: (APPS, 0), task_sel: TERM, stats: Stats::new(), now: 0, display: "", vsync: "",
             anim: None, reset_term: false, w, h }
     }
 
@@ -187,6 +195,7 @@ impl Desktop {
 
     pub fn key(&mut self, k: Key) {
         if self.menu.take().is_some() && matches!(k, Key::Esc) { return }
+        if core::mem::take(&mut self.start) && matches!(k, Key::Esc) { return }
         match k {
             Key::F(n) => return self.raise(n as usize),
             Key::Switch => {
@@ -360,7 +369,15 @@ impl Desktop {
             if let Some(k) = self.menu_row(&menu) { self.run(menu.items[k]) }
             return;
         }
+        if core::mem::take(&mut self.start) {
+            if let Some(a) = (0..APPS).find(|&a| hit(m, start_app(self.w, self.h, a))) { return self.raise(a) }
+            if hit(m, start_restart(self.w, self.h)) { crate::reboot() }
+            // The Start button and empty parts of the panel are handled here.
+            if hit(m, slot(self.w, self.h, 0)) { return }
+            if hit(m, start_panel(self.w, self.h)) { self.start = true; return }
+        }
         if hit(m, dock_panel(self.w, self.h)) {
+            if hit(m, slot(self.w, self.h, 0)) { self.start = true }
             if let Some(a) = (0..APPS).find(|&a| hit(m, dock_slot(self.w, self.h, a))) {
                 if self.front() == Some(a) { self.minimize(a) } else { self.raise(a) }
             }
@@ -393,6 +410,8 @@ impl Desktop {
                 if self.win[a].open && hit(m, tasks::end_button(body, a)) { return self.close(a) }
                 if hit(m, tasks::row(body, a)) { self.task_sel = a }
             }
+        } else if app == SETTINGS {
+            crate::settings::click(&mut self.page, body, m);
         } else if app == FILES {
             let cwd = self.shell.cwd;
             self.files.press(self.shell.fs, cwd, body, m, self.now, self.shift, self.ctrl);
@@ -402,6 +421,7 @@ impl Desktop {
     fn right_click(&mut self) {
         let m = self.mouse;
         self.menu = None;
+        self.start = false;
         if self.buttons & 1 != 0 { return }
         if let Some(a) = (0..APPS).find(|&a| hit(m, dock_slot(self.w, self.h, a))) {
             if self.win[a].open { self.open_menu(&[Item::Launch(a), Item::Minimize(a), Item::Close(a)]) }
@@ -409,7 +429,7 @@ impl Desktop {
             return;
         }
         let Some(app) = self.window_at(m) else {
-            if !hit(m, dock_panel(self.w, self.h)) { self.open_menu(&[Item::Launch(TERM), Item::Launch(FILES), Item::Launch(TASKS)]) }
+            if !hit(m, dock_panel(self.w, self.h)) { self.open_menu(&[Item::Launch(TERM), Item::Launch(FILES), Item::Launch(TASKS), Item::Launch(SETTINGS)]) }
             return;
         };
         self.raise(app);
@@ -460,18 +480,40 @@ impl Desktop {
     }
 
     fn draw_dock(&self, c: &mut Canvas, front: Option<usize>) {
-        let panel = dock_panel(self.w, self.h);
-        c.round(panel, 22, CONTAINER);
+        let (w, h) = (self.w, self.h);
+        c.rect(0, h - DOCK, w, DOCK, LOW);
+        c.rect(0, h - DOCK, w, 1, HIGH);
+        let s = slot(w, h, 0);
+        if self.start { c.round(s, 6, HIGH) }
+        for (x, y) in [(0, 0), (12, 0), (0, 12), (12, 12)] { c.rect(s.0 + 9 + x, s.1 + 9 + y, 10, 10, ACCENT) }
         for a in 0..APPS {
-            let r = dock_slot(self.w, self.h, a);
+            let r = dock_slot(w, h, a);
             let active = front == Some(a);
-            c.veil(r, 16, if active { PRIMARY } else { HIGHEST }, if active { 240 } else { 110 });
-            c.icon(r.0 + 12, r.1 + 10, 28, ICONS[a], if active { ON_PRIMARY } else { ACCENT });
+            if active { c.round(r, 6, HIGH) }
+            c.icon(r.0 + 6, r.1 + 4, 28, ICONS[a], ACCENT);
             if self.win[a].open {
-                let w = if active { 20 } else { 8 };
-                c.round((r.0 + (r.2 - w) / 2, r.1 + r.3 - 9, w, 4), 2, if active { GOLD } else { ACCENT });
+                let n = if active { 16 } else { 6 };
+                c.round((r.0 + (r.2 - n) / 2, r.1 + r.3 - 5, n, 3), 1, if active { ACCENT } else { OUTLINE });
             }
         }
+        let (hh, mm, _) = self.stats.time;
+        let (day, month, year) = self.stats.date;
+        let time = Text::new().two(hh).s(b":").two(mm);
+        let date = Text::new().two(day).s(b"/").two(month).s(b"/20").two(year);
+        c.text(w - 12 - text_width(time.get()), h - DOCK + 3, w, time.get(), ON_SURFACE);
+        c.text(w - 12 - text_width(date.get()), h - DOCK + 24, w, date.get(), ON_VARIANT);
+        if !self.start { return }
+        let p = start_panel(w, h);
+        c.round(p, 12, HIGH);
+        c.text(p.0 + 20, p.1 + 14, p.0 + p.2, b"Pinned", ON_SURFACE);
+        for a in 0..APPS {
+            let r = start_app(w, h, a);
+            if hit(self.mouse, r) { c.round(r, 8, HIGHEST) }
+            c.icon(r.0 + 25, r.1 + 12, 28, ICONS[a], ACCENT);
+            let name: &[u8] = if a == TASKS { b"Tasks" } else { NAMES[a] };
+            c.text(r.0 + (r.2.saturating_sub(text_width(name))) / 2, r.1 + 52, r.0 + r.2, name, ON_SURFACE);
+        }
+        button(c, start_restart(w, h), icons::RESTORE, b"Restart", false);
     }
 
     fn draw_menu(&self, c: &mut Canvas, m: &Menu) {
@@ -528,6 +570,7 @@ impl Desktop {
                 self.term.render(c, x + 12, y + TITLE + 10);
             }
             FILES => self.files.draw(self.shell.fs, c, body, self.mouse),
+            SETTINGS => crate::settings::draw(self, c, body),
             _ => tasks::draw(self, c, body),
         }
         c.unclip();

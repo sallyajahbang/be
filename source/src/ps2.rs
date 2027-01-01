@@ -103,6 +103,13 @@ pub fn time() -> (u8, u8, u8) {
     (conv(cmos(4) & 0x7f), conv(cmos(2)), conv(cmos(0)))
 }
 
+/// (day, month, year) from the hardware clock.
+pub fn date() -> (u8, u8, u8) {
+    let bin = cmos(0x0b) & 4 != 0;
+    let conv = |v: u8| if bin { v } else { (v >> 4) * 10 + (v & 15) };
+    (conv(cmos(7)), conv(cmos(8)), conv(cmos(9)))
+}
+
 pub unsafe fn inl(port: u16) -> u32 {
     let v: u32;
     unsafe { asm!("in eax, dx", out("eax") v, in("dx") port) };

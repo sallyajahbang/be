@@ -18,6 +18,8 @@ mod sys;
 mod tasks;
 mod theme;
 mod ui;
+mod smp;
+mod settings;
 mod blt;
 mod idle;
 mod power;
@@ -114,7 +116,7 @@ impl Kbd {
             0x0f if self.alt => Key::Switch,
             0x0f => Key::Tab,
             0x3e if self.alt => Key::CloseWindow,
-            0x3b..=0x3d => Key::F(code - 0x3b),
+            0x3b..=0x3e => Key::F(code - 0x3b),
             0x01 => Key::Esc,
             0x43 => Key::Minimize, // F9
             0x57 => Key::Maximize, // F11
@@ -179,6 +181,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     let mut flip = None;
     let mut ram_kb = 0;
     let mut safe_video = false;
+    let mut rsdt = 0;
     let mut framebuffer = None;
     // Whether the RAM the display driver may borrow is free.
     let mut spare = false;
@@ -210,6 +213,8 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                     at += entry;
                 }
             }
+            // ACPI root pointer (old or new form): the RSDT address is at byte 16.
+            if (kind == 14 || kind == 15) && rsdt == 0 { rsdt = read_unaligned(tag.add(24) as *const u32) }
             if kind == 8 {
                 framebuffer = Some(tag);
             }
@@ -250,7 +255,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     d.vsync = vsync;
     // The safe video entry also skips the sleep timer and power control.
     if !safe_video {
-        unsafe { idle::init() };
+        unsafe { idle::init(); smp::start(rsdt) };
         power::set(power::MAX);
     }
     splash(&mut c);
@@ -262,6 +267,7 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
     let mut moved = true;
     let (mut dirty, mut busy, mut start, mut polls) = (true, 0u64, tsc(), 0u32);
     d.stats.time = ps2::time();
+    d.stats.date = ps2::date();
     // Frames drawn and cycles spent on them in the current second.
     let (mut frames, mut spent) = (0u32, 0u64);
     // TSC cycles per microsecond, measured over one millisecond.
@@ -302,6 +308,8 @@ extern "C" fn kmain(magic: u32, info: *const u8) -> ! {
                 // Scaled down to 32 bits: 64-bit division needs extra runtime code.
                 d.stats.frame_us = if frames == 0 { 0 } else { ((spent >> 6) as u32 / frames) / (per_us >> 6).max(1) };
                 d.stats.record();
+                (d.stats.mhz, d.stats.temp) = power::sensors();
+                d.stats.date = ps2::date();
                 (frames, spent) = (0, 0);
                 busy = 0;
                 start = tsc();

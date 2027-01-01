@@ -64,11 +64,16 @@ def clock(d): C(d,12,12,9.5,outline=True); P(d,[(12,7),(12,12),(16,14)])
 def display(d): R(d,2,3,22,17,2,outline=True); P(d,[(8,21),(16,21)]); P(d,[(12,17),(12,21)])
 def check(d): P(d,[(5,13),(10,18),(19,7)],2.4)
 def info(d): C(d,12,12,9.5,outline=True); P(d,[(12,11),(12,17)]); C(d,12,7.5,1.4)
+def settings(d):
+    import math
+    for k in range(8):
+        a=k*math.pi/4; P(d,[(12+6*math.cos(a),12+6*math.sin(a)),(12+9.5*math.cos(a),12+9.5*math.sin(a))],2.6)
+    C(d,12,12,6.5,outline=True); C(d,12,12,2,outline=True)
 def apps(d):
     for x in (4,13):
         for y in (4,13): R(d,x,y,x+7,y+7,2)
 
-NAMES = "terminal files tasks close minimize maximize restore folder file home download document photo music video drive newfolder newfile copy cut paste rename delete open up cpu ram gpu clock display check info apps".split()
+NAMES = "terminal files tasks close minimize maximize restore folder file home download document photo music video drive newfolder newfile copy cut paste rename delete open up cpu ram gpu clock display check info apps settings".split()
 out = bytearray()
 for size in SIZES:
     for n in NAMES:

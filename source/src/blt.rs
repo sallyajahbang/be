@@ -66,8 +66,7 @@ pub fn mhz() -> u32 {
 }
 
 pub fn off() {
-    ON.store(false, Relaxed);
-    if present() { unsafe { wr(0x2203c, 0); wr(0xa188, 0x0001_0000) } }
+    if ON.swap(false, Relaxed) { unsafe { wr(0x2203c, 0); wr(0xa188, 0x0001_0000) } }
 }
 
 /// `image` is the page aligned, identity mapped source of every later copy.

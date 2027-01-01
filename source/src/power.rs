@@ -17,7 +17,7 @@ pub fn supported() -> bool {
         let v = __cpuid(0);
         let c = __cpuid(1);
         let model = ((c.eax >> 4) & 0xf) | ((c.eax >> 12) & 0xf0);
-        v.ebx == 0x756e_6547 && (c.eax >> 8) & 0xf == 6 && c.ecx & (1 << 31) == 0 && c.ecx & (1 << 7) != 0
+        crate::idle::ready_gdt() && v.ebx == 0x756e_6547 && (c.eax >> 8) & 0xf == 6 && c.ecx & (1 << 31) == 0 && c.ecx & (1 << 7) != 0
             && [0x2a, 0x2d, 0x3a, 0x3e, 0x3c, 0x45, 0x46].contains(&model)
     }
 }
@@ -40,16 +40,16 @@ pub fn set(mode: u8) {
         let leaf6 = __cpuid(6);
         let info = rdmsr(0xce);
         let (base, min) = ((info >> 8) & 0xff, (info >> 40) & 0xff);
-        let mut misc = rdmsr(0x1a0);
-        // Bit 20 locks the SpeedStep enable bit.
-        if misc & (1 << 20) == 0 { misc |= 1 << 16 }
-        // Bit 38 set means turbo is turned off.
-        if mode == MAX { misc &= !(1 << 38) } else { misc |= 1 << 38 }
-        wrmsr(0x1a0, misc);
-        let turbo = rdmsr(0x1ad) & 0xff;
+        // Turbo only exists on some models; without it the base ratio is the top.
+        let turbo = if leaf6.eax & 2 != 0 { rdmsr(0x1ad) & 0xff } else { 0 };
         let ratio = match mode { MAX => turbo.max(base), BALANCED => base, _ => min };
-        if ratio != 0 { wrmsr(0x199, ratio << 8) }
-        if leaf6.ecx & (1 << 3) != 0 { wrmsr(0x1b0, match mode { MAX => 0, BALANCED => 6, _ => 15 }) }
+        let bias = match mode { MAX => 0, BALANCED => 6, _ => 15 };
+        let has_bias = leaf6.ecx & (1 << 3) != 0;
+        // Each core has its own request, and the highest one wins.
+        crate::smp::every(&|_, _| {
+            if ratio != 0 { wrmsr(0x199, ratio << 8) }
+            if has_bias { wrmsr(0x1b0, bias) }
+        });
     }
 }
 

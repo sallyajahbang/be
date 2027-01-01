@@ -22,6 +22,22 @@ sally_tick:
 .global sally_ignore
 sally_ignore:
     iretd
+.global sally_gp
+sally_gp:
+    push eax
+    mov eax, [esp+8]
+    cmp byte ptr [eax], 0x0f
+    jne sally_fault
+    cmp byte ptr [eax+1], 0x30
+    je 3f
+    cmp byte ptr [eax+1], 0x32
+    jne sally_fault
+    mov dword ptr [esp], 0
+    xor edx, edx
+3:  add dword ptr [esp+8], 2
+    pop eax
+    add esp, 4
+    iretd
 .global sally_fault
 sally_fault:
     cli
@@ -35,11 +51,38 @@ extern "C" {
     fn sally_tick();
     fn sally_ignore();
     fn sally_fault();
+    fn sally_gp();
 }
 
 static GDT: [u64; 3] = [0, 0x00cf_9a00_0000_ffff, 0x00cf_9200_0000_ffff];
 static mut IDT: [u64; 256] = [0; 256];
 static mut READY: bool = false;
+static mut LOADED: bool = false;
+static mut BASE: u32 = 0;
+
+/// True once the exception handlers are in place.
+pub fn ready_gdt() -> bool { unsafe { LOADED } }
+pub fn ready() -> bool { unsafe { READY } }
+pub fn gdt() -> (u16, u32) { (23, GDT.as_ptr() as u32) }
+unsafe fn lapic(r: u32, v: u32) { unsafe { write_volatile((BASE + r) as *mut u32, v) } }
+pub unsafe fn id() -> u8 { unsafe { (read_volatile((BASE + 0x20) as *const u32) >> 24) as u8 } }
+pub unsafe fn ipi(to: u8, command: u32) {
+    unsafe {
+        lapic(0x310, (to as u32) << 24);
+        lapic(0x300, command);
+        while read_volatile((BASE + 0x300) as *const u32) & 0x1000 != 0 {}
+    }
+}
+/// Interrupt 0x41 on every other core.
+pub unsafe fn wake_others() { unsafe { lapic(0x300, 0x000c_4041) } }
+unsafe fn load_idt() {
+    let idtr = Table { limit: 2047, base: addr_of!(IDT) as u32 };
+    unsafe { asm!("lidt [{i}]", i = in(reg) &idtr) }
+}
+/// Interrupt setup for a secondary core, which already runs on our GDT.
+pub unsafe fn join() {
+    unsafe { load_idt(); lapic(0xf0, 0x1ff) }
+}
 
 #[repr(C, packed)]
 struct Table { limit: u16, base: u32 }
@@ -66,10 +109,11 @@ pub unsafe fn init() -> bool {
              g = in(reg) &gdt, t = out(reg) _);
         let idt = &mut *addr_of_mut!(IDT);
         for (i, e) in idt.iter_mut().enumerate() {
-            *e = gate(if i < 32 && i != 2 { sally_fault } else if i == 0x40 { sally_tick } else { sally_ignore });
+            *e = gate(if i == 13 { sally_gp } else if i < 32 && i != 2 { sally_fault } else if i == 0x40 || i == 0x41 { sally_tick } else { sally_ignore });
         }
-        let idtr = Table { limit: 2047, base: addr_of!(IDT) as u32 };
-        asm!("lidt [{i}]", i = in(reg) &idtr);
+        load_idt();
+        LOADED = true;
+        BASE = base;
 
         // No legacy interrupts: keyboard and mouse stay polled.
         crate::ps2::outb(0x21, 0xff);

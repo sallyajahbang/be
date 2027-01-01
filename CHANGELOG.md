@@ -1,3 +1,10 @@
+# SallyOS 0.10
+
+- Perbaikan: hang saat pindah ke mode balanced/saver.
+- Taskbar gaya Windows 11 dengan tombol Start, jam, dan tanggal.
+- Multicore (maksimal 8 thread): core tambahan membantu menyalin layar.
+- Aplikasi Settings (F4): Display, Power, Processor, About.
+
 # SallyOS 0.9
 
 - Mode daya: `power max|balanced|saver` (frekuensi CPU dan GPU, suhu).

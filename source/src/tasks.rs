@@ -13,6 +13,9 @@ pub struct Stats {
     pub hw: Info,
     pub load: u32,
     pub uptime: u32,
+    pub mhz: u32,
+    pub temp: u32,
+    pub date: (u8, u8, u8),
     pub time: (u8, u8, u8),
     /// Average time to draw a frame in the last second, in microseconds.
     pub frame_us: u32,
@@ -23,7 +26,7 @@ pub struct Stats {
 
 impl Stats {
     pub const fn new() -> Stats {
-        Stats { hw: Info::EMPTY, load: 0, uptime: 0, time: (0, 0, 0), frame_us: 0, fps: 0, load_log: [0; HISTORY], frame_log: [0; HISTORY] }
+        Stats { hw: Info::EMPTY, load: 0, uptime: 0, mhz: 0, temp: 0, date: (1, 1, 0), time: (0, 0, 0), frame_us: 0, fps: 0, load_log: [0; HISTORY], frame_log: [0; HISTORY] }
     }
 
     /// Called once per second.
@@ -93,7 +96,7 @@ pub fn draw(d: &Desktop, c: &mut Canvas, r: Rect) {
     let end = cpu.0 + cpu.2 - 12;
     let lines = [
         Text::new().s(s.hw.cpu_name()),
-        Text::new().n(s.hw.threads).s(b" thread(s), 1 used by SallyOS"),
+        Text::new().n(s.hw.threads).s(b" thread(s), ").n(crate::smp::used() as u32).s(b" used"),
     ];
     for (k, l) in lines.iter().enumerate() {
         if fits(cpu, 32 + k * 20, LH) { c.text(cpu.0 + 12, cpu.1 + 32 + k * 20, end, l.get(), ON_VARIANT); }
@@ -129,7 +132,7 @@ pub fn draw(d: &Desktop, c: &mut Canvas, r: Rect) {
     }
     if fits(gpu, 132, 24) { graph(c, (gpu.0 + 12, gpu.1 + 132, gpu.2 - 24, gpu.3 - 142), &s.frame_log) }
 
-    title(c, sys, icons::INFO, b"System", b"SallyOS 0.9");
+    title(c, sys, icons::INFO, b"System", b"SallyOS 0.10");
     let fs = &*d.shell.fs;
     let nodes = fs.n.iter().filter(|n| n.used).count() as u32;
     let bytes: u32 = fs.n.iter().filter(|n| n.used && !n.dir).map(|n| n.len as u32).sum();
