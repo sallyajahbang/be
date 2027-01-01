@@ -191,7 +191,7 @@ use smp::tsc;
 fn pci(dev: u32, f: u32, r: u32) -> u32 { outl(0xcf8, 0x8000_0000 | dev << 11 | f << 8 | r); inl(0xcfc) }
 fn intel_mmio() -> usize {
     let id = pci(2, 0, 0);
-    if id & 0xffff != 0x8086 || !matches!(id >> 16, 0x152 | 0x156 | 0x15a | 0x162 | 0x166 | 0x16a) { return 0; }
+    if id & 0xffff != 0x8086 || !matches!(id >> 16, 0x102 | 0x106 | 0x10a | 0x112 | 0x116 | 0x122 | 0x126 | 0x152 | 0x156 | 0x15a | 0x162 | 0x166 | 0x16a) { return 0; }
     (pci(2, 0, 0x10) & !0xf) as usize
 }
 fn find_audio() -> Option<hda::Hda> {
@@ -205,6 +205,41 @@ fn find_audio() -> Option<hda::Hda> {
         if bar != 0 && pci(d, f, 0x14) == 0 { return hda::Hda::init(bar); }
     }}
     None
+}
+// Resolusi asli panel: matikan panel fitter (penarik gambar) di iGPU Intel
+struct Native { m: usize, pipe: usize, old: [u32; 5], new: [u32; 5], on: bool }
+impl Native {
+    fn regs(&self) -> [usize; 5] {
+        let (p, f) = (self.pipe * 0x1000, self.pipe * 0x800);
+        [0x70188 + p, 0x6001c + p, 0x68080 + f, 0x68070 + f, 0x68074 + f]
+    }
+    fn find(m: usize) -> Option<Native> {
+        if m == 0 { return None; }
+        let rd = |o: usize| unsafe { read_volatile((m + o) as *const u32) };
+        for pipe in 0..2 {
+            let p = pipe * 0x1000;
+            let cntr = rd(0x70180 + p);
+            // pipe dan plane aktif, memori linear (bukan tiled)
+            if rd(0x70008 + p) >> 31 == 0 || cntr >> 31 == 0 || cntr & 1 << 10 != 0 { continue; }
+            let (w, h) = ((rd(0x60000 + p) & 0x1fff) + 1, (rd(0x6000c + p) & 0x1fff) + 1);
+            if w > 1920 || h > 1080 || (rd(0x6001c + p) >> 16) + 1 >= w { continue; }
+            let mut n = Native { m, pipe, old: [0; 5], new: [(w * 4 + 63) & !63, (w - 1) << 16 | (h - 1), 0, 0, 0], on: false };
+            n.old = n.regs().map(rd);
+            return Some(n);
+        }
+        None
+    }
+    fn set(&mut self, on: bool, g: &mut Gfx) {
+        let v = if on { self.new } else { self.old };
+        for (r, x) in self.regs().into_iter().zip(v) { unsafe { core::ptr::write_volatile((self.m + r) as *mut u32, x) } }
+        // tulis ulang alamat surface supaya perubahan diterapkan
+        let surf = (self.m + 0x7019c + self.pipe * 0x1000) as *mut u32;
+        unsafe { core::ptr::write_volatile(surf, read_volatile(surf)) }
+        g.pitch = v[0] as usize;
+        g.w = (v[1] >> 16) as i32 + 1;
+        g.h = (v[1] & 0xffff) as i32 + 1;
+        self.on = on;
+    }
 }
 // Kecerahan panel (Ivy Bridge: PWM CPU, maksimum di PCH)
 fn backlight(m: usize, pct: u32) {
@@ -278,6 +313,7 @@ fn decode(s: u8, shift: &mut bool, caps: &mut bool) -> u8 {
         0x3b => return 0x13, // F1
         0x3c => return 0x14, // F2
         0x3d => return 0x15, // F3
+        0x3f => return 0x16, // F5
         _ if (s as usize) < LO.len() => {
             let mut c = if *shift { HI[s as usize] } else { LO[s as usize] };
             if *caps && c.is_ascii_alphabetic() { c ^= 0x20; }
@@ -562,7 +598,9 @@ extern "C" fn kmain(mbi: usize) -> ! {
     }
     if g.fb == 0 { loop { unsafe { asm!("hlt") } } }
     let khz = tsc_khz();
-    unsafe { write_combine(g.fb, g.pitch * g.h as usize); smp::start(rsdp, khz) }
+    let mut native = if g.bytes == 4 { Native::find(intel_mmio()) } else { None };
+    if let Some(n) = &mut native { n.set(true, &mut g); }
+    unsafe { write_combine(g.fb, 1920 * 1088 * 4); smp::start(rsdp, khz) }
     mouse_init();
     fs.create(b"home", true);
     t.print(b"Kontol OS - ketik 'help'\n", GREEN);
@@ -611,7 +649,11 @@ extern "C" fn kmain(mbi: usize) -> ! {
                 let c = decode(b, &mut shift, &mut caps);
                 if c == 0 { continue; }
                 dirty = true;
-                if (0x13..=0x15).contains(&c) { u.open((c - 0x13) as usize) }
+                if c == 0x16 {
+                    // F5: balik ke mode lama kalau gambar rusak
+                    if let Some(n) = &mut native { let on = !n.on; n.set(on, &mut g); u.mx = 0; u.my = 0; }
+                }
+                else if (0x13..=0x15).contains(&c) { u.open((c - 0x13) as usize) }
                 else if let Some(top) = u.top() {
                     if c == 27 { u.win[top].open = false }
                     else if top == 1 { match c { 0x11 => u.cat = (u.cat + 4) % 5, 0x12 => u.cat = (u.cat + 1) % 5, _ => {} } }
